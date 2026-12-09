@@ -83,6 +83,14 @@ export function isVerticalAllocationActive(operationalDate) {
   return String(operationalDate || "") >= VERTICAL_ALLOCATION_CUTOVER_DATE;
 }
 
+// วันปฏิบัติการแรกที่ใช้กติกา "จ่ายก่อนรอบ" (เริ่ม 07:00 ของวันนี้) — คำนวณสิทธิ์ตั๋วรายรอบจากเวลาตีตั๋วจริง
+// ก่อนวันนี้ยังใช้ snapshot เดิม แก้ค่านี้ค่าเดียวเพื่อเลื่อนวันเริ่ม
+export const ROUND_PAYMENT_START_DATE = "2026-12-10";
+
+export function isRoundPaymentActive(operationalDate) {
+  return String(operationalDate || "") >= ROUND_PAYMENT_START_DATE && isVerticalAllocationActive(operationalDate);
+}
+
 // วันที่สำหรับสิทธิ์ระหว่างวันอ้างอิงวันปฏิบัติการปัจจุบัน (07:00 ชน 07:00 วันถัดไป)
 export function getUrgentAccessDefaultDateIso(now = new Date()) {
   return getCurrentOperationalDateIso(now);

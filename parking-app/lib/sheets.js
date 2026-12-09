@@ -12,8 +12,12 @@
 //   tbt_DailyFee (Transection): Header แถว 1, ข้อมูลแถว 2+ [BoothCode, Docdate, Quantity, CreateDate]
 
 import { google } from "googleapis";
-import { formatBangkokDateTime, getBangkokCalendarDateIso, getCurrentOperationalBlock, getCurrentOperationalDateIso, getInspectionCutoffInstant, getUrgentAccessDefaultDateIso, INSPECTION_CUTOFF_LABEL, isBeforeOperationalBlockStart, isInspectionClosed, isOperationalTimeBlock, isVerticalAllocationActive } from "./operational-day.js";
+import { formatBangkokDateTime, getBangkokCalendarDateIso, getCurrentOperationalBlock, getCurrentOperationalDateIso, getInspectionCutoffInstant, getUrgentAccessDefaultDateIso, INSPECTION_CUTOFF_LABEL, isBeforeOperationalBlockStart, isInspectionClosed, isOperationalTimeBlock, isRoundPaymentActive, isVerticalAllocationActive, ROUND_PAYMENT_START_DATE } from "./operational-day.js";
 import { describeNewInspection } from "./inspection-audit.js";
+import { resolveTicketInstant } from "./ticket-time.js";
+import { computeRoundPayments, roundStartMs } from "./round-payment.js";
+import { planSnapshotCleanup } from "./snapshot-cleanup.js";
+import { buildArchiveRows, LOT_USAGE_HEADERS, parseArchiveRows } from "./usage-archive.js";
 import { calculateTicketAmount, TICKET_PRICE_PER_UNIT } from "./ticket-pricing.js";
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -850,6 +854,8 @@ export const FIELD_INSPECTION_HEADERS = [
   "Action",
   "Previous_Used",
   "Timing",
+  "Paid_Slots",
+  "Inspection_No",
 ];
 
 // ชีตเดิมมีแค่ 10 คอลัมน์ — เพิ่มหัวคอลัมน์ K:M ให้ครั้งเดียวต่อ instance (ไม่แตะข้อมูลเดิม)
@@ -859,14 +865,14 @@ export async function ensureFieldInspectionSheet() {
   if (fieldInspectionHeadersChecked) return;
   const sheets = getSheetsClient();
   const res = await executeWithRetry(() =>
-    sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Field_Inspection_Log!A1:M1" })
+    sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Field_Inspection_Log!A1:O1" })
   );
   const current = (res.data.values || [[]])[0] || [];
   if (current.length < FIELD_INSPECTION_HEADERS.length) {
     await executeWithRetry(() =>
       sheets.spreadsheets.values.update({
         spreadsheetId: SHEET_ID,
-        range: "Field_Inspection_Log!K1:M1",
+        range: "Field_Inspection_Log!K1:O1",
         valueInputOption: "RAW",
         requestBody: { values: [FIELD_INSPECTION_HEADERS.slice(10)] },
       })
@@ -890,6 +896,8 @@ export function parseFieldInspectionRow(r) {
     action: String(r[10] || "").trim(),
     previousUsed: r[11] === undefined || r[11] === null || r[11] === "" ? "" : Number(r[11]),
     timing: String(r[12] || "").trim(),
+    paidSlots: r[13] === undefined || r[13] === null || r[13] === "" ? "" : Number(r[13]),
+    inspectionNo: r[14] === undefined || r[14] === null || r[14] === "" ? "" : Number(r[14]),
   };
 }
 
@@ -899,7 +907,7 @@ export async function getFieldInspectionLogs(operationalDate = "") {
   const res = await executeWithRetry(() =>
     sheets.spreadsheets.values.get({
       spreadsheetId: SHEET_ID,
-      range: "Field_Inspection_Log!A2:M",
+      range: "Field_Inspection_Log!A2:O",
       valueRenderOption: "UNFORMATTED_VALUE",
     })
   );
@@ -915,6 +923,7 @@ export async function appendFieldInspectionLog({
   startTime,
   contractedSlots,
   actualUsedSlots,
+  paidSlots = "",
   actor,
 }) {
   if (!operationalDate || !lot || !startTime || (!docId && !customer)) {
@@ -936,9 +945,13 @@ export async function appendFieldInspectionLog({
     { operationalDate, docId: resolvedDocId, customer, lot, startTime },
     createdAt
   );
+  // ครั้งที่ตรวจของ ลูกค้า+ลาน+รอบ นี้ (นับจากบันทึกที่มีอยู่ + 1) คำนวณฝั่ง server เท่านั้น
+  const ownerKey = resolvedDocId || customer;
+  const inspectionNo = existingLogs.filter((log) => (log.docId || log.customer) === ownerKey && log.lot === lot && log.startTime === startTime).length + 1;
+  const paidValue = paidSlots === "" || paidSlots === null || paidSlots === undefined ? "" : Math.max(0, Math.min(maxSlots, Number(paidSlots) || 0));
   await sheets.spreadsheets.values.append({
     spreadsheetId: SHEET_ID,
-    range: "Field_Inspection_Log!A:M",
+    range: "Field_Inspection_Log!A:O",
     valueInputOption: "USER_ENTERED",
     insertDataOption: "INSERT_ROWS",
     requestBody: {
@@ -956,6 +969,8 @@ export async function appendFieldInspectionLog({
         audit.action,
         audit.previousUsed,
         audit.timing,
+        paidValue,
+        inspectionNo,
       ]],
     },
   });
@@ -972,6 +987,8 @@ export async function appendFieldInspectionLog({
     action: audit.action,
     previousUsed: audit.previousUsed,
     timing: audit.timing,
+    paidSlots: paidValue,
+    inspectionNo,
   };
 }
 
@@ -1721,6 +1738,7 @@ export async function getTransectionRows() {
       }
 
       const quantity = parseTransactionQuantity(quantityIdx !== -1 ? r[quantityIdx] : null);
+      const instant = resolveTicketInstant({ createDate: rawCreateDate, docDate: rawDocDate });
 
       return {
         sheetRow: idx + 2,
@@ -1730,9 +1748,32 @@ export async function getTransectionRows() {
         quantity,
         createDate: String(rawCreateDate || ""),
         docDate: String(rawDocDate || ""),
+        // เวลาตีตั๋วจริง (ms) ใช้คำนวณสิทธิ์รายรอบ; null ถ้าอ่านเวลาไม่ได้
+        instantMs: instant?.ms ?? null,
+        hasTime: instant?.hasTime ?? false,
       };
     })
     .filter((t) => t.boothCode && (t.createDate || t.docDate));
+}
+
+// ตั๋วสำหรับคำนวณรายรอบ: ถ้าอ่านชีตไม่ครบ/พัง ใช้ชุดล่าสุดที่อ่านได้ดี (กันสิทธิ์หายทั้งระบบ) และบอกว่าข้อมูลอาจเก่า
+let lastGoodRoundTickets = null;
+export async function getRoundTickets() {
+  try {
+    const rows = await getTransectionRows();
+    const usable = rows.filter((row) => Number.isFinite(row.instantMs));
+    if (lastGoodRoundTickets && rows.length < lastGoodRoundTickets.rowCount * 0.8) {
+      return { tickets: lastGoodRoundTickets.tickets, stale: true, readAt: lastGoodRoundTickets.readAt, reason: "ข้อมูลตั๋วที่อ่านได้น้อยผิดปกติ ใช้ชุดก่อนหน้า" };
+    }
+    const tickets = usable.map((row) => ({ docId: row.boothCode, ms: row.instantMs, quantity: Number(row.quantity) || 1 }));
+    lastGoodRoundTickets = { tickets, rowCount: rows.length, readAt: new Date().toISOString() };
+    return { tickets, stale: false, readAt: lastGoodRoundTickets.readAt, reason: "" };
+  } catch (err) {
+    if (lastGoodRoundTickets) {
+      return { tickets: lastGoodRoundTickets.tickets, stale: true, readAt: lastGoodRoundTickets.readAt, reason: err.message || "อ่านข้อมูลตั๋วไม่สำเร็จ ใช้ชุดก่อนหน้า" };
+    }
+    throw err;
+  }
 }
 
 // ---------- CS Overview ----------
@@ -2159,6 +2200,153 @@ export async function createPaymentSnapshot(operationalDate) {
 // 1. หา booking ที่ active ในวัน targetDate (startDate <= targetDate && targetDate <= endDateEffective)
 // 2. ตรวจสอบการชำระเงินจาก Transection: นับว่าจ่ายเมื่อมีรายการของ Doc_Id ในวันก่อนหน้า target date 1 วัน (dayBefore)
 // 3. ตั้งแต่วันตัดรอบ VERTICAL_ALLOCATION_CUTOVER_DATE เป็นต้นไป: จัดสรรตั๋วแนวตั้ง (รอบเวลา -> หมายเลขช่อง) และรองรับการปรับยอดใช้จริงหน้างาน
+// คำนวณสิทธิ์ตั๋วรายรอบของ 1 วันปฏิบัติการ (ใช้ร่วมกันระหว่าง Dashboard และหน้าติดตาม) — ไม่เขียนชีต
+export function computeRoundDay({ date, allBookings, adjustments, urgentLogs, slotNumberByCode, tickets, inspectionLogs, nowMs, carryInByDoc, carryDeficitInByDoc }) {
+  const serial = isoDateToSerial(date);
+  const adjusted = new Set(
+    adjustments
+      .filter((row) => (row.action.includes("ลด") || row.action.includes("พัก")) && isoDateToSerial(row.startDate) <= serial && serial <= isoDateToSerial(row.endDate))
+      .map((row) => row.rowNumber)
+  );
+  const active = allBookings.filter((b) => {
+    if (!b.startSerial || isClosingReason(b.reason) || adjusted.has(b.rowNumber)) return false;
+    const endEff = b.endEffectiveSerial !== null && b.endEffectiveSerial !== undefined ? b.endEffectiveSerial : FAR_FUTURE_SERIAL;
+    return b.startSerial <= serial && serial <= endEff;
+  });
+  const docIdByCustomer = new Map();
+  allBookings.forEach((b) => { if (b.customer && b.docId && !docIdByCustomer.has(b.customer)) docIdByCustomer.set(b.customer, b.docId); });
+
+  // ช่องเพิ่มรายวัน = รายการจอง Urgent ที่ยัง active (1 แถว = 1 ช่องเพิ่ม) ไม่นับจาก log เพื่อไม่ให้ช่องที่ยกเลิกแล้วจองใหม่ถูกนับซ้ำ
+  const extras = active
+    .filter((b) => b.bookingType === "Urgent" && b.startDate === date)
+    .map((booking) => {
+      const matchingLogs = urgentLogs.filter((log) => log.accessDate === date && log.slot === booking.slot && log.startTime === booking.startTime && (!log.bookingRowNumber || log.bookingRowNumber === booking.rowNumber));
+      const log = matchingLogs[matchingLogs.length - 1];
+      if (!log) return null; // ไม่มีประวัติสิทธิ์ด่วน = ไม่ถือเป็นช่องเพิ่ม (ตรงกับการแสดงสถานะจ่ายแล้วใน Dashboard)
+      return {
+        docId: booking.docId || log.docId || docIdByCustomer.get(booking.customer) || "",
+        customer: booking.customer,
+        lot: booking.lot,
+        startTime: booking.startTime,
+        slot: booking.slot,
+        number: slotNumberByCode.get(booking.slot) || log.number || "",
+        rowNumber: booking.rowNumber,
+        createdAt: log.createdAt,
+        createdByEmployeeId: log.createdByEmployeeId,
+        createdByName: log.createdByName,
+      };
+    })
+    .filter(Boolean);
+
+  const result = computeRoundPayments({
+    operationalDate: date,
+    nowMs,
+    bookings: active.filter((b) => b.bookingType !== "Urgent"),
+    slotNumberByCode,
+    sortBookings: sortBookingsVertically,
+    tickets,
+    urgentExtras: extras,
+    inspectionLogs,
+    carryInByDoc,
+    carryDeficitInByDoc,
+  });
+  return { active, extras, ...result };
+}
+
+// ลบแถวเก่ากว่า 30 วันของ Payment_Snapshot / Payment_Snapshot_Run (เรียกจาก cron รายวัน; ไม่ลบ 2 วันล่าสุดเด็ดขาด)
+export async function cleanupOldPaymentSnapshots() {
+  await ensurePaymentSnapshotSheets();
+  const sheets = getSheetsClient();
+  const todayIso = getBangkokCalendarDateIso();
+  const dateOf = (row) => (typeof row[0] === "number" ? isoFromSerial(row[0]) : String(row[0] || "").trim());
+  const meta = await executeWithRetry(() => sheets.spreadsheets.get({ spreadsheetId: SHEET_ID, fields: "sheets.properties(sheetId,title)" }));
+  const sheetIdByTitle = new Map((meta.data.sheets || []).map((sheet) => [sheet.properties.title, sheet.properties.sheetId]));
+  const outcome = {};
+  for (const title of ["Payment_Snapshot", "Payment_Snapshot_Run"]) {
+    const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${title}!A2:A`, valueRenderOption: "UNFORMATTED_VALUE" }));
+    const rows = res.data.values || [];
+    const plan = planSnapshotCleanup({ rows, todayIso, dateOf });
+    outcome[title] = { deleted: 0, cutoff: plan.cutoffIso, refused: plan.refused };
+    const sheetId = sheetIdByTitle.get(title);
+    if (plan.deleteCount === 0 || sheetId === undefined) continue;
+    // ดัชนีข้อมูลเริ่ม 0 = แถวที่ 2 ของชีต (แถวที่ 1 คือหัวตาราง) → ดัชนีในชีตแบบ 0-based = ดัชนีข้อมูล + 1
+    const requests = plan.ranges.map((range) => ({ deleteDimension: { range: { sheetId, dimension: "ROWS", startIndex: range.start + 1, endIndex: range.end + 1 } } }));
+    await executeWithRetry(() => sheets.spreadsheets.batchUpdate({ spreadsheetId: SHEET_ID, requestBody: { requests } }));
+    outcome[title].deleted = plan.deleteCount;
+  }
+  return outcome;
+}
+
+// เก็บผลการใช้ลานรายวัน (ลาน × รอบ) ลงชีต Lot_Usage_Daily เพื่อดูย้อนหลังหลัง MIS ลบตั๋วเก่า — ไม่เขียนซ้ำวันที่มีอยู่แล้ว
+export async function archiveLotUsageDays(dates) {
+  const targets = (dates || []).filter(Boolean).sort();
+  if (targets.length === 0) return { archived: [], existing: [], skipped: [] };
+  await ensureSheet("Lot_Usage_Daily", LOT_USAGE_HEADERS, 2);
+  const sheets = getSheetsClient();
+  const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Lot_Usage_Daily!A2:A", valueRenderOption: "UNFORMATTED_VALUE" }));
+  const have = new Set((res.data.values || []).map((row) => (typeof row[0] === "number" ? isoFromSerial(row[0]) : String(row[0] || "").trim())));
+  const missing = targets.filter((date) => !have.has(date));
+  if (missing.length === 0) return { archived: [], existing: targets, skipped: [] };
+  const data = await getRoundDaysData({ from: missing[0], to: missing[missing.length - 1] });
+  const recordedAt = formatBangkokDateTime(new Date());
+  const rows = [];
+  const archived = [];
+  data.days.filter((day) => missing.includes(day.date)).forEach((day) => {
+    rows.push(...buildArchiveRows({ date: day.date, groups: day.groups, extras: day.extras, inspectedKeys: day.inspectedKeys, slotCountByLot: data.slotCountByLot, recordedAt }));
+    archived.push(day.date);
+  });
+  if (rows.length > 0) {
+    await executeWithRetry(() => sheets.spreadsheets.values.append({ spreadsheetId: SHEET_ID, range: "Lot_Usage_Daily!A:J", valueInputOption: "RAW", insertDataOption: "INSERT_ROWS", requestBody: { values: rows } }));
+  }
+  return { archived, existing: targets.filter((date) => have.has(date)), skipped: missing.filter((date) => !archived.includes(date)) };
+}
+
+export async function getLotUsageArchive({ from, to }) {
+  await ensureSheet("Lot_Usage_Daily", LOT_USAGE_HEADERS, 2);
+  const sheets = getSheetsClient();
+  const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Lot_Usage_Daily!A2:J", valueRenderOption: "UNFORMATTED_VALUE" }));
+  const values = (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
+  return parseArchiveRows(values).filter((row) => row.date >= from && row.date <= to);
+}
+
+// ข้อมูลรายรอบของหลายวัน (เฉพาะวันที่ใช้กติกาใหม่) สำหรับหน้าติดตาม/การใช้ลาน — อ่านชีตครั้งเดียวแล้วคำนวณต่อเนื่องทีละวัน
+export async function getRoundDaysData({ from, to }) {
+  const firstDate = from < ROUND_PAYMENT_START_DATE ? ROUND_PAYMENT_START_DATE : from;
+  if (firstDate > to) return { days: [], skippedDays: [], ticketsFrom: "", slotCountByLot: {}, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: false };
+  const [allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo] = await Promise.all([
+    getAllBookingRows(),
+    getSlotsWithStatus(),
+    getUrgentAccessLogs(),
+    getBookingAdjustments(),
+    getFieldInspectionLogs(),
+    getRoundTickets(),
+  ]);
+  const slotNumberByCode = new Map(slotsWithStatus.map((slot) => [slot.slotCode, slot.number]));
+  const slotCountByLot = {};
+  slotsWithStatus.forEach((slot) => {
+    if (!slot.lot || slot.isRoad || slot.status === "ปิด") return;
+    slotCountByLot[slot.lot] = (slotCountByLot[slot.lot] || 0) + 1;
+  });
+  const nowMs = Date.now();
+  const common = { allBookings, adjustments, urgentLogs, slotNumberByCode, tickets: ticketInfo.tickets, inspectionLogs, nowMs };
+  // MIS เก็บตั๋วใน tbt_DailyFee ย้อนหลังแค่ช่วงสั้น ๆ (ตรวจจริงเมื่อ 2026-12-09: ราว 5 วัน / 1,000 แถว)
+  // วันที่ตั๋วไม่ครอบคลุมถึงต้นรอบแรก (ต้องมีตั๋วตั้งแต่ 03:00 ของวันก่อนหน้า) จะคำนวณสิทธิ์ไม่ได้ จึงข้ามและแจ้งให้ผู้ใช้ทราบ
+  const earliestTicketMs = ticketInfo.tickets.reduce((min, ticket) => (ticket.ms < min ? ticket.ms : min), Infinity);
+  const coveredFromMs = (date) => roundStartMs(addDaysIso(date, -1), "07:00") - 4 * 60 * 60 * 1000;
+  let previous = computeRoundDay({ ...common, date: addDaysIso(firstDate, -1) });
+  const days = [];
+  const skippedDays = [];
+  for (let date = firstDate; date <= to; date = addDaysIso(date, 1)) {
+    const day = computeRoundDay({ ...common, date, carryInByDoc: previous.carryOutByDoc, carryDeficitInByDoc: previous.carryDeficitOutByDoc });
+    previous = day;
+    if (!(earliestTicketMs <= coveredFromMs(date))) { skippedDays.push(date); continue; }
+    const inspectedKeys = Array.from(new Set(inspectionLogs.filter((log) => log.operationalDate === date).map((log) => `${log.lot}::${log.startTime}`)));
+    days.push({ date, groups: day.groups, extras: day.extras, inspectedKeys });
+  }
+  const ticketsFrom = Number.isFinite(earliestTicketMs) ? new Date(earliestTicketMs).toISOString() : "";
+  return { days, skippedDays, ticketsFrom, slotCountByLot, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: ticketInfo.stale };
+}
+
 export async function getDashboardData(dateStr) {
   const targetDateStr = dateStr || getCurrentOperationalDateIso();
   const currentOperationalDate = getCurrentOperationalDateIso();
@@ -2184,7 +2372,7 @@ export async function getDashboardData(dateStr) {
     "Payment_Refresh_Log!A2:E",
   ];
   if (verticalAllocationActive) {
-    ranges.push("Field_Inspection_Log!A2:M");
+    ranges.push("Field_Inspection_Log!A2:O");
   }
 
   const batchRes = await executeWithRetry(() => sheets.spreadsheets.values.batchGet({
@@ -2303,8 +2491,111 @@ export async function getDashboardData(dateStr) {
   const paidBookings = [];
   const unpaidBookings = [];
   let underpaidCustomers = [];
+  // กติกา "จ่ายก่อนรอบ": คำนวณสิทธิ์ตั๋วรายรอบจากเวลาตีตั๋วจริงทุกครั้งที่เปิดหน้า (ไม่เขียนชีต)
+  // ถ้าอ่านตั๋วไม่ได้เลย (และไม่มีชุดล่าสุดเก็บไว้) ให้ถอยไปสถานะ "กำลังเตรียมข้อมูล" แทนที่จะล้มทั้งหน้า
+  let roundTicketInfo = null;
+  if (isRoundPaymentActive(targetDateStr)) {
+    try {
+      roundTicketInfo = await getRoundTickets();
+    } catch (err) {
+      console.error("Round tickets unavailable:", err);
+    }
+  }
+  const roundModelActive = Boolean(roundTicketInfo);
+  let roundPayment = null;
 
-  if (verticalAllocationActive) {
+  if (roundModelActive) {
+    const slotNumberByCode = new Map(slotsWithStatus.map((slot) => [slot.slotCode, slot.number]));
+    const ticketInfo = roundTicketInfo;
+    const nowMs = Date.now();
+    const windowStart = roundStartMs(dayBeforeStr, "07:00") - 4 * 60 * 60 * 1000;
+    const windowEnd = roundStartMs(targetDateStr, "07:00") + 24 * 60 * 60 * 1000;
+    const tickets = ticketInfo.tickets.filter((ticket) => ticket.ms >= windowStart && ticket.ms < windowEnd);
+    const inspectionLogsAll = rawInspectionLogs.map(parseFieldInspectionRow);
+    const previousDay = computeRoundDay({
+      date: dayBeforeStr, allBookings, adjustments, urgentLogs, slotNumberByCode, tickets, inspectionLogs: inspectionLogsAll, nowMs,
+    });
+    const currentDay = computeRoundDay({
+      date: targetDateStr, allBookings, adjustments, urgentLogs, slotNumberByCode, tickets, inspectionLogs: inspectionLogsAll, nowMs,
+      carryInByDoc: previousDay.carryOutByDoc, carryDeficitInByDoc: previousDay.carryDeficitOutByDoc,
+    });
+    const targetExtras = currentDay.extras;
+    const current = currentDay;
+
+    activeBookings.filter((booking) => booking.bookingType !== "Urgent").forEach((b) => {
+      const slotStatus = current.statusByBookingRow.get(b.rowNumber) || "unpaid";
+      if (slotStatus === "released") return; // ตั๋วจ่ายแล้วแต่ไม่ได้ใช้ ปล่อยเป็นช่องว่าง
+      const bookingInfo = {
+        slot: b.slot,
+        lot: b.lot,
+        customer: b.customer,
+        docId: b.docId,
+        startDate: b.startDate,
+        endDate: b.endDate,
+        startTime: b.startTime,
+        endTime: b.endTime,
+        startMin: b.startMinutes !== null ? b.startMinutes : 420,
+        endMin: b.endMinutes !== null ? b.endMinutes : 660,
+        isPaid: slotStatus === "paid",
+      };
+      if (slotStatus === "paid") paidBookings.push(bookingInfo);
+      else unpaidBookings.push(bookingInfo);
+    });
+
+    roundPayment = {
+      model: "round",
+      computedAt: new Date().toISOString(),
+      ticketsStale: ticketInfo.stale,
+      ticketsReadAt: ticketInfo.readAt,
+      ticketsNote: ticketInfo.reason,
+      groups: current.groups
+        .filter((group) => group.roundReached)
+        .map((group) => ({
+          docId: group.docId,
+          customer: group.customer,
+          lot: group.lot,
+          startTime: group.startTime,
+          isCurrentRound: group.isCurrentRound,
+          roundEnded: group.roundEnded,
+          contracted: group.contracted,
+          paid: group.paid,
+          actualUsed: group.actualUsed,
+          hasOverride: group.hasOverride,
+          checkedAt: group.checkedAt,
+          inspectionCount: group.inspectionCount,
+          extraSlots: group.extraSlots,
+          deficit: group.deficit,
+          carryFrom: group.carryFrom,
+          slotCodes: group.slots,
+          slotNumbers: group.slots.map((code) => slotNumberByCode.get(code) || code),
+        })),
+      // ประวัติการตรวจของวันนี้ เรียงตามเวลา (ใช้แสดงผลตรวจครั้งที่ 1 ในแท็บครั้งที่ 2)
+      inspections: inspectionLogsAll
+        .filter((log) => log.operationalDate === targetDateStr)
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+        .map((log) => ({
+          docId: log.docId,
+          customer: log.customer,
+          lot: log.lot,
+          startTime: log.startTime,
+          used: log.actualUsedSlots,
+          checkedAt: log.createdAt,
+          byName: log.createdByName,
+        })),
+      extras: targetExtras.map((extra) => ({
+        rowNumber: extra.rowNumber,
+        docId: extra.docId,
+        customer: extra.customer,
+        lot: extra.lot,
+        startTime: extra.startTime,
+        slot: extra.slot,
+        number: extra.number,
+        createdAt: extra.createdAt,
+        createdByEmployeeId: extra.createdByEmployeeId,
+        createdByName: extra.createdByName,
+      })),
+    };
+  } else if (verticalAllocationActive) {
     const slotNumberByCode = new Map(slotsWithStatus.map((slot) => [slot.slotCode, slot.number]));
     const advancePaidByDoc = new Map();
     activeBookings
@@ -2442,10 +2733,14 @@ export async function getDashboardData(dateStr) {
       cutoffLabel: INSPECTION_CUTOFF_LABEL,
     },
     latestPreviousDayInspectionAt,
-    paymentStatus: paymentSnapshot ? "READY" : "UPDATING",
-    paymentSnapshotUpdatedAt: paymentSnapshot?.updatedAt || "",
-    paymentSourceDate: paymentSnapshot?.sourceDate || dayBeforeStr,
-    paymentUpdate: buildPaymentUpdateForDate(paymentDate),
+    paymentModel: roundPayment ? "round" : "snapshot",
+    roundPayment,
+    paymentStatus: roundPayment || paymentSnapshot ? "READY" : "UPDATING",
+    paymentSnapshotUpdatedAt: roundPayment?.computedAt || paymentSnapshot?.updatedAt || "",
+    paymentSourceDate: roundPayment ? dayBeforeStr : paymentSnapshot?.sourceDate || dayBeforeStr,
+    paymentUpdate: roundPayment
+      ? { date: paymentDate, status: "READY", snapshot: { operationalDate: targetDateStr, sourceDate: dayBeforeStr, updatedAt: roundPayment.computedAt }, refresh: null }
+      : buildPaymentUpdateForDate(paymentDate),
     isLiveOperationalDate: targetDateStr === currentOperationalDate,
     verticalAllocationActive,
     currentBlock: getCurrentOperationalBlock(),

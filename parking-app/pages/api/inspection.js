@@ -1,10 +1,12 @@
 import { appendFieldInspectionLog } from "../../lib/sheets";
 import {
+  getCurrentOperationalBlock,
   getCurrentOperationalDateIso,
   hasRoundStarted,
   INSPECTION_CUTOFF_LABEL,
   isInspectionClosed,
   isOperationalTimeBlock,
+  isRoundPaymentActive,
   isVerticalAllocationActive,
 } from "../../lib/operational-day";
 import { requireRole, ROLE } from "../../lib/auth";
@@ -25,6 +27,7 @@ export default async function handler(req, res) {
       startTime = "",
       contractedSlots = 0,
       actualUsedSlots = 0,
+      paidSlots = "",
     } = req.body || {};
 
     if (!isVerticalAllocationActive(operationalDate)) {
@@ -43,6 +46,12 @@ export default async function handler(req, res) {
     if (!hasRoundStarted(operationalDate, startTime)) {
       return res.status(400).json({ error: "ยังไม่ถึงรอบนี้ ไม่สามารถบันทึกล่วงหน้าได้" });
     }
+    // กติกาจ่ายก่อนรอบ: บันทึกได้เฉพาะรอบปัจจุบัน ไม่มีการแก้ย้อนหลัง (บังคับที่ server ไม่ว่าหน้าจอเปิดค้างไว้นานแค่ไหน)
+    if (isRoundPaymentActive(operationalDate)) {
+      if (operationalDate !== getCurrentOperationalDateIso() || startTime !== getCurrentOperationalBlock().startTime) {
+        return res.status(409).json({ error: "บันทึกผลตรวจได้เฉพาะรอบปัจจุบัน รอบนี้สิ้นสุดแล้ว" });
+      }
+    }
 
     const result = await appendFieldInspectionLog({
       operationalDate,
@@ -52,6 +61,7 @@ export default async function handler(req, res) {
       startTime,
       contractedSlots,
       actualUsedSlots,
+      paidSlots,
       actor: session,
     });
 

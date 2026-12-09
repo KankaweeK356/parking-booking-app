@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import MobileRoundSlotList from "../components/MobileRoundSlotList";
+import FieldRoundInspection from "../components/FieldRoundInspection";
 import { getBangkokCalendarDateIso, getCurrentOperationalDateIso, formatBangkokTime } from "../lib/operational-day";
 import { displayLotName } from "../lib/display";
 import { getDashboardStatusCounts } from "../lib/timeline-status";
@@ -34,9 +35,11 @@ export default function MobileView() {
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [refreshCooldown, setRefreshCooldown] = useState(0);
   const [canRetryPayment, setCanRetryPayment] = useState(false);
+  const [user, setUser] = useState(null);
 
   useEffect(() => {
     fetch("/api/auth/me").then((response) => response.ok ? response.json() : null).then((result) => {
+      setUser(result?.user || null);
       setCanRetryPayment(["Admin", "Field"].includes(result?.user?.role));
     });
   }, []);
@@ -203,6 +206,7 @@ export default function MobileView() {
     latestPreviousDayInspectionAt: data.latestPreviousDayInspectionAt,
   });
   const attentionCount = isCurrentRound ? stats["ticket-check"] + stats.expired + (stats["unpaid-booking"] || 0) : 0;
+  const isRoundModel = data.paymentModel === "round";
 
   function renderRetryButton() {
     return (
@@ -225,16 +229,18 @@ export default function MobileView() {
                 {lots.map((lot) => <option key={lot} value={lot}>{displayLotName(lot)}</option>)}
               </select>
             </div>
-            <div>
-              <label htmlFor="mf-round">รอบ</label>
-              <select id="mf-round" className="mf-select" value={selectedRound} onChange={(event) => chooseRound(event.target.value)}>
-                {roundOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select>
-            </div>
+            {!isRoundModel && (
+              <div>
+                <label htmlFor="mf-round">รอบ</label>
+                <select id="mf-round" className="mf-select" value={selectedRound} onChange={(event) => chooseRound(event.target.value)}>
+                  {roundOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </div>
+            )}
           </div>
           <div className="mf-meta">
             <span>วันที่เข้าจอด {selectedDate} · 07:00–07:00</span>
-            <span>{snapshotTime ? `สิทธิ์ตั๋วอัปเดต ${snapshotTime} น.` : "สิทธิ์ตั๋วยังไม่อัปเดต"}</span>
+            <span>{snapshotTime ? `${isRoundModel ? "คำนวณจากตั๋วล่าสุด" : "สิทธิ์ตั๋วอัปเดต"} ${snapshotTime} น.` : "สิทธิ์ตั๋วยังไม่อัปเดต"}</span>
           </div>
           <div style={{ marginTop: 10 }}>
             <button
@@ -263,6 +269,8 @@ export default function MobileView() {
             )}
             {data.paymentStatus === "UPDATING" ? (
               <div className="card"><p className="subtitle">กำลังเตรียมข้อมูลสถานะช่องจอด กรุณารอสักครู่</p></div>
+            ) : isRoundModel ? (
+              <FieldRoundInspection data={data} selectedLot={selectedLot} user={user} onChanged={() => loadData(selectedDate, { force: true })} />
             ) : (
               <>
                 {isCurrentRound && <p className="mobile-attention-count">ต้องตรวจ {attentionCount} ช่อง</p>}

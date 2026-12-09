@@ -303,6 +303,11 @@ export default function RevenueReconciliationPage() {
           </div>
         )}
 
+        <div className="alert alert-warning" style={{ marginBottom: 16 }}>
+          ตั้งแต่วันที่ 10/12/2026 ลูกค้าจ่ายตั๋ว “ก่อนรอบ” ของแต่ละรอบ — หน้านี้ยังคำนวณยอดรวมแบบเดิม ตัวเลขรวมไม่เปลี่ยน
+          แต่การแบ่งระหว่าง “ล่วงหน้า (จ่ายก่อนรอบ)” กับ “รายวัน (จ่ายหน้างาน)” อาจไม่ตรงกับความหมายใหม่ทั้งหมด โปรดยืนยันกับฝ่ายบัญชีก่อนใช้แบ่งยอด
+        </div>
+
         {/* กล่องเลือกช่วงวันที่ และปุ่มสั่งการแบบกระชับแถวเดียว */}
         <div className="card" style={{ marginBottom: 20, padding: "16px 20px", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
@@ -556,7 +561,7 @@ export default function RevenueReconciliationPage() {
             }}
           >
             <div style={{ fontSize: 13, fontWeight: 700, color: "#059669", marginBottom: 4 }}>
-              2. ตั๋วรายวัน (เข้าจอดวันนั้น)
+              2. ตั๋วรายวัน / จ่ายหน้างาน (เข้าจอดวันนั้น)
             </div>
             <div
               style={{
@@ -570,7 +575,7 @@ export default function RevenueReconciliationPage() {
               ฿{formatCurrency(totals.earnedToday)}
             </div>
             <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>
-              {formatNumber(totals.earnedToday / 100)} ใบ (จองรายวัน / ซื้อตั๋วเพิ่มหน้างาน)
+              {formatNumber(totals.earnedToday / 100)} ใบ (จองรายวัน / ช่องรายวันเพิ่ม / ซื้อตั๋วเพิ่มหน้างาน)
             </div>
           </div>
 
@@ -586,7 +591,7 @@ export default function RevenueReconciliationPage() {
             }}
           >
             <div style={{ fontSize: 13, fontWeight: 700, color: "#2563eb", marginBottom: 4 }}>
-              3. ตั๋วล่วงหน้า (เข้าจอดวันถัดไป)
+              3. ตั๋วล่วงหน้า / จ่ายก่อนรอบ (เข้าจอดวันถัดไป)
             </div>
             <div
               style={{
