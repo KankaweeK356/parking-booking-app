@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import MobileRoundSlotList from "../components/MobileRoundSlotList";
-import { getBangkokCalendarDateIso, getCurrentOperationalDateIso } from "../lib/operational-day";
+import { getBangkokCalendarDateIso, getCurrentOperationalDateIso, formatBangkokTime } from "../lib/operational-day";
 import { displayLotName } from "../lib/display";
 import { getDashboardStatusCounts } from "../lib/timeline-status";
+import { buildRoundOptions, getReachedRounds, isSnapshotStale, pickRound } from "../lib/mobile-round-view";
 
 function today() { return getCurrentOperationalDateIso(); }
+
+function readStored(key) {
+  try { return window.sessionStorage.getItem(key) || ""; } catch { return ""; }
+}
+function writeStored(key, value) {
+  try { window.sessionStorage.setItem(key, value); } catch { /* ไม่มี storage ก็ใช้งานต่อได้ */ }
+}
 
 export default function MobileView() {
   const [selectedDate, setSelectedDate] = useState(today());
@@ -19,7 +27,8 @@ export default function MobileView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedLot, setSelectedLot] = useState("");
-  const [lastUpdated, setLastUpdated] = useState("");
+  const [storedRound, setStoredRound] = useState("");
+  const [now, setNow] = useState(() => new Date());
   const [refreshing, setRefreshing] = useState(false);
   const [retryingPayment, setRetryingPayment] = useState(false);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
@@ -31,6 +40,11 @@ export default function MobileView() {
       setCanRetryPayment(["Admin", "Field"].includes(result?.user?.role));
     });
   }, []);
+
+  // จำลาน/รอบที่เลือกไว้ของวันนี้ (เปิดหน้าใหม่หรือรีเฟรชแล้วไม่เด้งกลับ)
+  useEffect(() => {
+    setStoredRound(readStored(`mobile_round_${selectedDate}`));
+  }, [selectedDate]);
 
   // ตรวจสอบและนับถอยหลัง Cooldown 2 นาที (ซิงค์ทั้งจาก server และ localStorage)
   useEffect(() => {
@@ -73,6 +87,7 @@ export default function MobileView() {
     loadData(selectedDate);
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
+      setNow(new Date());
       const currentDate = today();
       if (currentDate !== selectedDate) setSelectedDate(currentDate);
       else loadData(selectedDate, { silent: true });
@@ -99,9 +114,14 @@ export default function MobileView() {
       try { result = JSON.parse(raw); } catch { throw new Error("โหลดข้อมูลไม่สำเร็จ กรุณารอสักครู่"); }
       if (!response.ok) throw new Error(result.error || "โหลดข้อมูลไม่สำเร็จ");
       setData(result);
-      setLastUpdated(new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" }).format(new Date()));
+      setNow(new Date());
       const availableLots = Array.from(new Set((result.slots || []).map((slot) => slot.lot).filter(Boolean))).sort();
-      setSelectedLot((current) => availableLots.includes(current) ? current : availableLots[0] || "");
+      const rememberedLot = readStored("mobile_lot");
+      setSelectedLot((current) => {
+        if (availableLots.includes(current)) return current;
+        if (availableLots.includes(rememberedLot)) return rememberedLot;
+        return availableLots[0] || "";
+      });
     } catch (err) { if (!silent || force) setError(err.message); } finally { if (!silent && !force) setLoading(false); if (force) setRefreshing(false); }
   }
 
@@ -129,6 +149,16 @@ export default function MobileView() {
     } catch (err) { setError(err.message); } finally { setRetryingPayment(false); }
   }
 
+  function chooseLot(lot) {
+    setSelectedLot(lot);
+    writeStored("mobile_lot", lot);
+  }
+
+  function chooseRound(startTime) {
+    setStoredRound(startTime);
+    writeStored(`mobile_round_${selectedDate}`, startTime);
+  }
+
   const lots = useMemo(() => Array.from(new Set((data.slots || []).map((slot) => slot.lot).filter(Boolean))).sort(), [data.slots]);
   const slotsInLot = useMemo(() => (data.slots || []).filter((slot) => slot.lot === selectedLot), [data.slots, selectedLot]);
   const paidBookingsInLot = useMemo(() => (data.bookings || []).filter((booking) => booking.lot === selectedLot), [data.bookings, selectedLot]);
@@ -136,6 +166,21 @@ export default function MobileView() {
     () => (data.verticalAllocationActive ? (data.unpaidBookings || []).filter((booking) => booking.lot === selectedLot) : []),
     [data.unpaidBookings, data.verticalAllocationActive, selectedLot]
   );
+  const underpaidCustomers = useMemo(
+    () => (data.verticalAllocationActive ? data.underpaidCustomers || [] : []),
+    [data.verticalAllocationActive, data.underpaidCustomers]
+  );
+
+  const currentStartTime = data.currentBlock?.startTime || "07:00";
+  const reachedRounds = useMemo(() => getReachedRounds(selectedDate, now), [selectedDate, now]);
+  const roundOptions = useMemo(
+    () => buildRoundOptions({ underpaidCustomers, lot: selectedLot, reachedRounds, currentStartTime }),
+    [underpaidCustomers, selectedLot, reachedRounds, currentStartTime]
+  );
+  const selectedRound = pickRound({ stored: storedRound, reachedRounds, currentStartTime });
+  const isCurrentRound = selectedRound === currentStartTime;
+
+  // สถานะช่อง "รอตรวจตั๋ว" ฯลฯ ใช้ได้เฉพาะรอบปัจจุบัน — รอบย้อนหลังแสดงตามข้อมูลที่บันทึกไว้
   const stats = useMemo(
     () =>
       getDashboardStatusCounts({
@@ -147,10 +192,25 @@ export default function MobileView() {
       }),
     [slotsInLot, paidBookingsInLot, unpaidBookingsInLot, data.currentBlock, data.isLiveOperationalDate]
   );
+
   const paymentUpdate = data.paymentUpdate;
   const paymentDateLabel = paymentUpdate?.date ? new Intl.DateTimeFormat("th-TH-u-ca-gregory", { timeZone: "Asia/Bangkok", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(`${paymentUpdate.date}T00:00:00Z`)) : "";
-  const activeRound = data.currentBlock?.startTime || "07:00";
-  const attentionCount = stats["ticket-check"] + stats.expired + (stats["unpaid-booking"] || 0);
+  const snapshotTime = formatBangkokTime(data.paymentSnapshotUpdatedAt);
+  const inspectionClosed = Boolean(data.inspection?.closed);
+  const closeLabel = data.inspection?.cutoffLabel || "05:50";
+  const stale = !inspectionClosed && isSnapshotStale({
+    snapshotUpdatedAt: data.paymentSnapshotUpdatedAt,
+    latestPreviousDayInspectionAt: data.latestPreviousDayInspectionAt,
+  });
+  const attentionCount = isCurrentRound ? stats["ticket-check"] + stats.expired + (stats["unpaid-booking"] || 0) : 0;
+
+  function renderRetryButton() {
+    return (
+      <button type="button" className="btn btn-secondary refresh-button" disabled={retryingPayment || cooldownSeconds > 0} onClick={retryPaymentSnapshot}>
+        {retryingPayment ? "กำลังอัปเดตข้อมูล..." : cooldownSeconds > 0 ? `ข้อมูลล่าสุดแล้ว (รอ ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, "0")})` : "อัปเดตข้อมูลใหม่"}
+      </button>
+    );
+  }
 
   return (
     <div>
@@ -158,23 +218,73 @@ export default function MobileView() {
       <div className="page timeline-page mobile-timeline-page">
         {error && <div className="alert alert-error">{error}</div>}
         <div className="card timeline-controls mobile-timeline-controls">
-          <div><label>วันที่เข้าจอด</label><strong>{selectedDate} · 07:00–07:00</strong></div>
-          <div><label>ลาน</label><div className="lot-buttons">{lots.map((lot) => <button key={lot} type="button" className={`btn ${selectedLot === lot ? "btn-primary" : "btn-secondary"}`} onClick={() => setSelectedLot(lot)}>{displayLotName(lot)}</button>)}</div></div>
-          <div>
-            <label>&nbsp;</label>
+          <div className="mf-selectors">
             <div>
-              <button
-                type="button"
-                className="btn btn-secondary refresh-button"
-                disabled={loading || refreshing || refreshCooldown > 0}
-                onClick={handleManualRefresh}
-              >
-                {refreshing ? "กำลังอัปเดต..." : refreshCooldown > 0 ? `ข้อมูลล่าสุดแล้ว (รอ ${refreshCooldown} วิ)` : "↻ อัปเดตสถานะล่าสุด"}
-              </button>
+              <label htmlFor="mf-lot">ลาน</label>
+              <select id="mf-lot" className="mf-select" value={selectedLot} onChange={(event) => chooseLot(event.target.value)}>
+                {lots.map((lot) => <option key={lot} value={lot}>{displayLotName(lot)}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="mf-round">รอบ</label>
+              <select id="mf-round" className="mf-select" value={selectedRound} onChange={(event) => chooseRound(event.target.value)}>
+                {roundOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
             </div>
           </div>
+          <div className="mf-meta">
+            <span>วันที่เข้าจอด {selectedDate} · 07:00–07:00</span>
+            <span>{snapshotTime ? `สิทธิ์ตั๋วอัปเดต ${snapshotTime} น.` : "สิทธิ์ตั๋วยังไม่อัปเดต"}</span>
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="btn btn-secondary refresh-button"
+              disabled={loading || refreshing || refreshCooldown > 0}
+              onClick={handleManualRefresh}
+            >
+              {refreshing ? "กำลังอัปเดต..." : refreshCooldown > 0 ? `ข้อมูลล่าสุดแล้ว (รอ ${refreshCooldown} วิ)` : "↻ อัปเดตสถานะล่าสุด"}
+            </button>
+          </div>
         </div>
-        {loading ? <div className="card"><p className="subtitle">กำลังโหลดสถานะช่องจอด...</p></div> : <>{paymentUpdate?.status !== "READY" && <div className="alert alert-warning">ข้อมูลสำหรับวันที่ {paymentDateLabel} ยังไม่พร้อม<br />โปรดรอ{canRetryPayment ? <>หรือกด <button type="button" className="btn btn-secondary refresh-button" disabled={retryingPayment || cooldownSeconds > 0} onClick={retryPaymentSnapshot}>{retryingPayment ? "กำลังอัปเดตข้อมูล..." : cooldownSeconds > 0 ? `ข้อมูลล่าสุดแล้ว (รอ ${Math.floor(cooldownSeconds / 60)}:${String(cooldownSeconds % 60).padStart(2, "0")})` : "อัปเดตข้อมูลใหม่"}</button></> : "ระบบกำลังอัปเดตข้อมูลอัตโนมัติ"}</div>}{data.paymentStatus === "UPDATING" ? <div className="card"><p className="subtitle">กำลังเตรียมข้อมูลสถานะช่องจอด กรุณารอสักครู่</p></div> : <><div className="dashboard-current-block">รอบปัจจุบัน: {data.currentBlock?.label || "-"}{lastUpdated ? ` · อัปเดต ${lastUpdated}` : ""}</div><p className="mobile-attention-count">ต้องตรวจ {attentionCount} ช่อง</p><MobileRoundSlotList slots={slotsInLot} bookings={paidBookingsInLot} unpaidBookings={unpaidBookingsInLot} underpaidCustomers={data.verticalAllocationActive ? data.underpaidCustomers : []} operationalDate={selectedDate} selectedLot={selectedLot} selectedRound={activeRound} currentBlockStartTime={data.currentBlock?.startTime} isLiveOperationalDate={data.isLiveOperationalDate} onInspectionSaved={() => loadData(selectedDate, { force: true })} /></>}</>}
+        {loading ? <div className="card"><p className="subtitle">กำลังโหลดสถานะช่องจอด...</p></div> : (
+          <>
+            {paymentUpdate?.status !== "READY" && (
+              <div className="alert alert-warning">
+                ข้อมูลสำหรับวันที่ {paymentDateLabel} ยังไม่พร้อม<br />
+                โปรดรอ{canRetryPayment ? <>หรือกด {renderRetryButton()}</> : "ระบบกำลังอัปเดตข้อมูลอัตโนมัติ"}
+              </div>
+            )}
+            {paymentUpdate?.status === "READY" && stale && (
+              <div className="alert alert-warning">
+                มีการบันทึกผลตรวจของเมื่อวานหลังจากคำนวณสิทธิ์ตั๋วล่าสุด<br />
+                {canRetryPayment ? <>กดเพื่อคำนวณสิทธิ์ตั๋วใหม่ {renderRetryButton()}</> : "ระบบจะอัปเดตข้อมูลให้อัตโนมัติ"}
+              </div>
+            )}
+            {data.paymentStatus === "UPDATING" ? (
+              <div className="card"><p className="subtitle">กำลังเตรียมข้อมูลสถานะช่องจอด กรุณารอสักครู่</p></div>
+            ) : (
+              <>
+                {isCurrentRound && <p className="mobile-attention-count">ต้องตรวจ {attentionCount} ช่อง</p>}
+                {!isCurrentRound && <p className="mobile-attention-count">กำลังดูรอบ {selectedRound} (ไม่ใช่รอบปัจจุบัน)</p>}
+                <MobileRoundSlotList
+                  slots={slotsInLot}
+                  bookings={paidBookingsInLot}
+                  unpaidBookings={unpaidBookingsInLot}
+                  underpaidCustomers={underpaidCustomers}
+                  operationalDate={selectedDate}
+                  selectedLot={selectedLot}
+                  selectedRound={selectedRound}
+                  currentBlockStartTime={data.currentBlock?.startTime}
+                  isLiveOperationalDate={data.isLiveOperationalDate}
+                  inspectionClosed={inspectionClosed}
+                  closeLabel={closeLabel}
+                  onInspectionSaved={() => loadData(selectedDate, { force: true })}
+                />
+              </>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

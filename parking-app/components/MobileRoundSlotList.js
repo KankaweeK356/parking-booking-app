@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { formatBangkokTime, getPreviousOperationalBlock } from "../lib/operational-day";
 import { formatFieldCustomerName } from "../lib/display";
 import { bookingForBlock, getDashboardCellStatus } from "../lib/timeline-status";
+import { buildStatusFilterOptions, hasEarlierUnchecked, hasLaterChecked } from "../lib/mobile-round-view";
 
 const STATUS_LABELS = {
   booked: "จองแล้ว",
@@ -22,16 +23,19 @@ export default function MobileRoundSlotList({
   selectedRound,
   currentBlockStartTime,
   isLiveOperationalDate,
+  inspectionClosed = false,
+  closeLabel = "05:50",
   onInspectionSaved,
 }) {
   const [editingCustomer, setEditingCustomer] = useState(null);
-  const [pickingCustomer, setPickingCustomer] = useState(false);
   const [draftUsed, setDraftUsed] = useState(0);
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState("");
   // ผลที่เพิ่งบันทึกจากเครื่องนี้ ใช้แสดง "ตรวจแล้ว" ทันทีระหว่างรอข้อมูลใหม่จาก server
   const [localChecks, setLocalChecks] = useState({});
   const [lastSaved, setLastSaved] = useState(null);
+  const [tab, setTab] = useState("pending");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   function inspectionKey(item) {
     return `${operationalDate}::${item.docId || item.customer}::${item.lot}::${item.startTime}`;
@@ -46,29 +50,27 @@ export default function MobileRoundSlotList({
     });
   const pendingCustomers = roundCustomers.filter((item) => !item.hasOverride);
   const checkedCustomers = roundCustomers.filter((item) => item.hasOverride);
-  const allChecked = roundCustomers.length > 0 && pendingCustomers.length === 0;
-  const singleCustomer = roundCustomers.length === 1 ? roundCustomers[0] : null;
+
+  // เปลี่ยนลาน/รอบ: เริ่มที่แท็บรอตรวจถ้ามีค้าง ไม่งั้นไปแท็บตรวจแล้ว และล้างตัวกรองสถานะ
+  const pendingCountNow = pendingCustomers.length;
+  useEffect(() => {
+    setTab(pendingCountNow > 0 ? "pending" : "checked");
+    setStatusFilter("all");
+    setLastSaved(null);
+  }, [selectedLot, selectedRound]);
+
+  const activeTab = tab === "pending" && pendingCustomers.length === 0 && checkedCustomers.length > 0 ? "checked" : tab;
+  const visibleCustomers = activeTab === "pending" ? pendingCustomers : checkedCustomers;
+  const showEarlierHint = activeTab === "pending" && pendingCustomers.some((item) => hasEarlierUnchecked(underpaidCustomers, item));
   const savedNotice =
     lastSaved && roundCustomers.some((item) => inspectionKey(item) === lastSaved.key)
       ? `✓ บันทึก ${lastSaved.name} แล้ว`
       : "";
 
   function openModal(item) {
-    setPickingCustomer(false);
     setEditingCustomer(item);
     setDraftUsed(Number(item.roundActualUsed) || 0);
     setModalError("");
-  }
-
-  function openTopBarAction() {
-    if (singleCustomer) {
-      openModal(singleCustomer);
-    } else if (roundCustomers.length > 1) {
-      setEditingCustomer(null);
-      setModalError("");
-      setLastSaved(null);
-      setPickingCustomer(true);
-    }
   }
 
   function checkedDetail(item) {
@@ -76,15 +78,15 @@ export default function MobileRoundSlotList({
     return `ใช้จริง ${item.roundActualUsed}/${item.roundContracted}${time ? ` · ${time} น.` : ""}`;
   }
 
-  function renderPickerItem(item) {
+  function renderCustomerItem(item) {
     const checked = item.hasOverride;
     return (
       <div
         key={inspectionKey(item)}
         className={`inspection-picker-item${checked ? " is-checked" : ""}`}
-        onClick={() => openModal(item)}
-        role="button"
-        tabIndex={0}
+        onClick={inspectionClosed ? undefined : () => openModal(item)}
+        role={inspectionClosed ? undefined : "button"}
+        tabIndex={inspectionClosed ? undefined : 0}
       >
         <div className="inspection-picker-info">
           <strong>{checked ? "✓ " : ""}{formatFieldCustomerName(item.customer)}</strong>
@@ -94,16 +96,18 @@ export default function MobileRoundSlotList({
               : `ตั๋วทั้งวัน ${item.dailyPaid}/${item.dailyContracted} · รอบนี้ ${item.roundActualUsed}/${item.roundContracted}`}
           </small>
         </div>
-        <button
-          type="button"
-          className="btn-underpaid-edit"
-          onClick={(e) => {
-            e.stopPropagation();
-            openModal(item);
-          }}
-        >
-          {checked ? "แก้" : "ตรวจ"}
-        </button>
+        {!inspectionClosed && (
+          <button
+            type="button"
+            className="btn-underpaid-edit"
+            onClick={(event) => {
+              event.stopPropagation();
+              openModal(item);
+            }}
+          >
+            {checked ? "แก้" : "ตรวจ"}
+          </button>
+        )}
       </div>
     );
   }
@@ -111,7 +115,6 @@ export default function MobileRoundSlotList({
   function closeModal() {
     if (saving) return;
     setEditingCustomer(null);
-    setPickingCustomer(false);
     setModalError("");
   }
 
@@ -139,7 +142,6 @@ export default function MobileRoundSlotList({
       setLocalChecks((current) => ({ ...current, [key]: { used: draftUsed, checkedAt: new Date().toISOString() } }));
       setLastSaved({ key, name: formatFieldCustomerName(editingCustomer.customer) });
       setEditingCustomer(null);
-      if (roundCustomers.length > 1) setPickingCustomer(true);
       if (onInspectionSaved) await onInspectionSaved();
     } catch (err) {
       setModalError(err.message || "บันทึกไม่สำเร็จ");
@@ -148,68 +150,85 @@ export default function MobileRoundSlotList({
     }
   }
 
+  const cards = (slots || []).map((slot) => {
+    const status = getDashboardCellStatus({
+      slot,
+      bookings,
+      unpaidBookings,
+      blockStartTime: selectedRound,
+      currentBlockStartTime,
+      isLiveOperationalDate,
+    });
+    return { slot, status };
+  });
+  const filterOptions = buildStatusFilterOptions(cards.map((card) => card.status));
+  const effectiveFilter = filterOptions.some((option) => option.key === statusFilter) ? statusFilter : "all";
+  const visibleCards = effectiveFilter === "all" ? cards : cards.filter((card) => card.status === effectiveFilter);
+  const editingLaterChecked = editingCustomer ? hasLaterChecked(underpaidCustomers, editingCustomer) : false;
+
   return (
     <section className="card mobile-round-slots">
-      <h2>สถานะช่องรอบ {selectedRound}</h2>
+      <h2>รอบ {selectedRound}</h2>
 
-      {roundCustomers.length > 0 && (
-        <div className="underpaid-customer-list">
-          {savedNotice && !pickingCustomer && !editingCustomer && (
-            <div className="inspection-saved-note" role="status">{savedNotice}</div>
-          )}
-          <div
-            className={`underpaid-customer-bar${allChecked ? " is-checked" : ""}`}
-            onClick={openTopBarAction}
-            role="button"
-            tabIndex={0}
-          >
-            <span className="underpaid-customer-text">
-              {singleCustomer ? (
-                <>
-                  <strong>
-                    {allChecked ? "✓ ตรวจแล้ว" : "🟠 รอตรวจ"}: {formatFieldCustomerName(singleCustomer.customer)}
-                  </strong>
-                  <small>
-                    {allChecked
-                      ? checkedDetail(singleCustomer)
-                      : `ตั๋ว ${singleCustomer.dailyPaid}/${singleCustomer.dailyContracted}`}
-                  </small>
-                </>
-              ) : (
-                <>
-                  <strong>
-                    {allChecked
-                      ? `✓ ตรวจครบแล้ว ${checkedCustomers.length}/${roundCustomers.length}`
-                      : `🟠 รอตรวจ ${pendingCustomers.length} ราย`}
-                  </strong>
-                  {!allChecked && <small>ตรวจแล้ว {checkedCustomers.length} จาก {roundCustomers.length}</small>}
-                </>
-              )}
-            </span>
+      {inspectionClosed && (
+        <div className="mf-closed" role="status">
+          ปิดบันทึกผลตรวจแล้ว (เส้นตาย {closeLabel} น.) ดูข้อมูลได้อย่างเดียว
+        </div>
+      )}
+
+      {roundCustomers.length > 0 ? (
+        <div className="mf-customers">
+          <div className="mf-tabs" role="tablist">
             <button
               type="button"
-              className="btn-underpaid-edit"
-              onClick={(e) => {
-                e.stopPropagation();
-                openTopBarAction();
-              }}
+              role="tab"
+              aria-selected={activeTab === "pending"}
+              className={`mf-tab${activeTab === "pending" ? " is-active" : ""}`}
+              onClick={() => setTab("pending")}
             >
-              {singleCustomer ? (allChecked ? "แก้" : "ตรวจ") : allChecked ? "ดู / แก้" : "เลือกชื่อ"}
+              รอตรวจ {pendingCustomers.length}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "checked"}
+              className={`mf-tab${activeTab === "checked" ? " is-active" : ""}`}
+              onClick={() => setTab("checked")}
+            >
+              ตรวจแล้ว {checkedCustomers.length}
             </button>
           </div>
+          {savedNotice && <div className="inspection-saved-note" role="status">{savedNotice}</div>}
+          {showEarlierHint && <p className="mf-hint">รอบก่อนหน้ายังไม่ได้ตรวจ สถานะรอบนี้อาจเปลี่ยน</p>}
+          <div className="mf-list">
+            {visibleCustomers.length === 0 ? (
+              <p className="mf-empty">{activeTab === "pending" ? "ไม่มีรายการรอตรวจ" : "ยังไม่มีรายการที่ตรวจแล้ว"}</p>
+            ) : (
+              visibleCustomers.map(renderCustomerItem)
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="mf-empty">รอบนี้ไม่มีลูกค้าที่ต้องตรวจ</p>
+      )}
+
+      {filterOptions.length > 1 && (
+        <div className="mf-chips" role="group" aria-label="กรองสถานะช่อง">
+          {filterOptions.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              className={`mf-chip${effectiveFilter === option.key ? " is-active" : ""}`}
+              onClick={() => setStatusFilter(option.key)}
+            >
+              {option.label} {option.count}
+            </button>
+          ))}
         </div>
       )}
 
       <div className="mobile-slot-grid">
-        {(slots || []).map((slot) => {
-          const status = getDashboardCellStatus({
-            slot,
-            bookings,
-            unpaidBookings,
-            blockStartTime: selectedRound,
-            currentBlockStartTime,
-            isLiveOperationalDate,
-          });
+        {visibleCards.map(({ slot, status }) => {
           const booking = bookingForBlock(bookings, slot.code, selectedRound);
           const unpaidBooking =
             status === "unpaid-booking"
@@ -265,53 +284,9 @@ export default function MobileRoundSlotList({
         })}
       </div>
 
-      {pickingCustomer && !editingCustomer && roundCustomers.length > 1 && (
-        <div className="inspection-modal-backdrop" onClick={closeModal}>
-          <div className="inspection-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="inspection-modal-header">
-              <strong>รอบ {selectedRound}</strong>
-              <span>ตรวจแล้ว {checkedCustomers.length} จาก {roundCustomers.length}</span>
-            </div>
-            {savedNotice && <div className="inspection-saved-note" role="status">{savedNotice}</div>}
-            <div className="inspection-picker-list">
-              {pendingCustomers.length > 0 && (
-                <div className="inspection-group-title">รอตรวจ ({pendingCustomers.length})</div>
-              )}
-              {pendingCustomers.map(renderPickerItem)}
-              {checkedCustomers.length > 0 && (
-                <div className="inspection-group-title is-checked">ตรวจแล้ว ({checkedCustomers.length})</div>
-              )}
-              {checkedCustomers.map(renderPickerItem)}
-            </div>
-            <div className="inspection-modal-actions" style={{ gridTemplateColumns: "1fr" }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={closeModal}
-              >
-                ปิดหน้าต่าง
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {editingCustomer && (
         <div className="inspection-modal-backdrop" onClick={closeModal}>
-          <div className="inspection-modal" onClick={(e) => e.stopPropagation()}>
-            {roundCustomers.length > 1 && (
-              <button
-                type="button"
-                className="btn-back-picker"
-                disabled={saving}
-                onClick={() => {
-                  setEditingCustomer(null);
-                  setPickingCustomer(true);
-                }}
-              >
-                ← เลือกชื่อลูกค้าอื่น
-              </button>
-            )}
+          <div className="inspection-modal" onClick={(event) => event.stopPropagation()}>
             <div className="inspection-modal-header">
               <strong>{formatFieldCustomerName(editingCustomer.customer)}</strong>
               <span>(ตั๋ว {editingCustomer.dailyPaid}/{editingCustomer.dailyContracted})</span>
@@ -344,6 +319,11 @@ export default function MobileRoundSlotList({
               {draftUsed >= editingCustomer.roundContracted && (
                 <p className="inspection-limit-note">
                   ครบจำนวนที่จองไว้แล้ว หากต้องการช่องเพิ่ม กรุณาติดต่อ &ldquo;บริการลูกค้า&rdquo;
+                </p>
+              )}
+              {editingLaterChecked && (
+                <p className="inspection-limit-note">
+                  ลูกค้ารายนี้มีรอบถัดไปที่บันทึกไว้แล้ว การแก้รอบนี้อาจทำให้สถานะของรอบถัดไปเปลี่ยน
                 </p>
               )}
               {modalError && <div className="alert alert-error">{modalError}</div>}

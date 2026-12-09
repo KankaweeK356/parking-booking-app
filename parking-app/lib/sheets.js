@@ -12,7 +12,8 @@
 //   tbt_DailyFee (Transection): Header แถว 1, ข้อมูลแถว 2+ [BoothCode, Docdate, Quantity, CreateDate]
 
 import { google } from "googleapis";
-import { formatBangkokDateTime, getBangkokCalendarDateIso, getCurrentOperationalBlock, getCurrentOperationalDateIso, getUrgentAccessDefaultDateIso, isBeforeOperationalBlockStart, isOperationalTimeBlock, isVerticalAllocationActive } from "./operational-day.js";
+import { formatBangkokDateTime, getBangkokCalendarDateIso, getCurrentOperationalBlock, getCurrentOperationalDateIso, getInspectionCutoffInstant, getUrgentAccessDefaultDateIso, INSPECTION_CUTOFF_LABEL, isBeforeOperationalBlockStart, isInspectionClosed, isOperationalTimeBlock, isVerticalAllocationActive } from "./operational-day.js";
+import { describeNewInspection } from "./inspection-audit.js";
 import { calculateTicketAmount, TICKET_PRICE_PER_UNIT } from "./ticket-pricing.js";
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -176,12 +177,9 @@ export function normalizeLogTime(val) {
   return s;
 }
 
+// วันที่ปัจจุบันตามปฏิทินไทย (เดิมใช้เวลาเครื่อง server ซึ่งบน Vercel เป็น UTC ทำให้ 00:00–07:00 ไทยได้วันเมื่อวาน)
 export function getTodaySerial() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return isoDateToSerial(`${y}-${m}-${d}`);
+  return isoDateToSerial(getBangkokCalendarDateIso());
 }
 
 export function addDaysIso(isoStr, days) {
@@ -849,10 +847,32 @@ export const FIELD_INSPECTION_HEADERS = [
   "Actual_Used_Slots",
   "Created_By_Employee_Id",
   "Created_By_Name",
+  "Action",
+  "Previous_Used",
+  "Timing",
 ];
 
+// ชีตเดิมมีแค่ 10 คอลัมน์ — เพิ่มหัวคอลัมน์ K:M ให้ครั้งเดียวต่อ instance (ไม่แตะข้อมูลเดิม)
+let fieldInspectionHeadersChecked = false;
 export async function ensureFieldInspectionSheet() {
   await ensureSheet("Field_Inspection_Log", FIELD_INSPECTION_HEADERS, 2);
+  if (fieldInspectionHeadersChecked) return;
+  const sheets = getSheetsClient();
+  const res = await executeWithRetry(() =>
+    sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Field_Inspection_Log!A1:M1" })
+  );
+  const current = (res.data.values || [[]])[0] || [];
+  if (current.length < FIELD_INSPECTION_HEADERS.length) {
+    await executeWithRetry(() =>
+      sheets.spreadsheets.values.update({
+        spreadsheetId: SHEET_ID,
+        range: "Field_Inspection_Log!K1:M1",
+        valueInputOption: "RAW",
+        requestBody: { values: [FIELD_INSPECTION_HEADERS.slice(10)] },
+      })
+    );
+  }
+  fieldInspectionHeadersChecked = true;
 }
 
 export function parseFieldInspectionRow(r) {
@@ -867,6 +887,9 @@ export function parseFieldInspectionRow(r) {
     actualUsedSlots: Number(r[7] || 0),
     createdByEmployeeId: String(r[8] || "").trim(),
     createdByName: String(r[9] || "").trim(),
+    action: String(r[10] || "").trim(),
+    previousUsed: r[11] === undefined || r[11] === null || r[11] === "" ? "" : Number(r[11]),
+    timing: String(r[12] || "").trim(),
   };
 }
 
@@ -876,7 +899,7 @@ export async function getFieldInspectionLogs(operationalDate = "") {
   const res = await executeWithRetry(() =>
     sheets.spreadsheets.values.get({
       spreadsheetId: SHEET_ID,
-      range: "Field_Inspection_Log!A2:J",
+      range: "Field_Inspection_Log!A2:M",
       valueRenderOption: "UNFORMATTED_VALUE",
     })
   );
@@ -906,9 +929,16 @@ export async function appendFieldInspectionLog({
   const resolvedDocId = docId || (customer ? await lookupDocId(customer) : "");
   const sheets = getSheetsClient();
   const createdAt = new Date().toISOString();
+  // ตรวจว่าเป็นการตรวจครั้งแรกหรือแก้ไข + ค่าเดิม + ในรอบ/ย้อนหลัง (คำนวณฝั่ง server เท่านั้น)
+  const existingLogs = await getFieldInspectionLogs(operationalDate);
+  const audit = describeNewInspection(
+    existingLogs,
+    { operationalDate, docId: resolvedDocId, customer, lot, startTime },
+    createdAt
+  );
   await sheets.spreadsheets.values.append({
     spreadsheetId: SHEET_ID,
-    range: "Field_Inspection_Log!A:J",
+    range: "Field_Inspection_Log!A:M",
     valueInputOption: "USER_ENTERED",
     insertDataOption: "INSERT_ROWS",
     requestBody: {
@@ -923,6 +953,9 @@ export async function appendFieldInspectionLog({
         usedSlots,
         actor?.employeeId || "",
         actor?.name || "",
+        audit.action,
+        audit.previousUsed,
+        audit.timing,
       ]],
     },
   });
@@ -936,6 +969,9 @@ export async function appendFieldInspectionLog({
     startTime,
     contractedSlots: maxSlots,
     actualUsedSlots: usedSlots,
+    action: audit.action,
+    previousUsed: audit.previousUsed,
+    timing: audit.timing,
   };
 }
 
@@ -2148,7 +2184,7 @@ export async function getDashboardData(dateStr) {
     "Payment_Refresh_Log!A2:E",
   ];
   if (verticalAllocationActive) {
-    ranges.push("Field_Inspection_Log!A2:J");
+    ranges.push("Field_Inspection_Log!A2:M");
   }
 
   const batchRes = await executeWithRetry(() => sheets.spreadsheets.values.batchGet({
@@ -2390,9 +2426,22 @@ export async function getDashboardData(dateStr) {
     };
   }
 
+  // บันทึกตรวจของวันก่อนหน้าที่เกิดหลังสิทธิ์ตั๋ววันนี้ถูกคำนวณ = สิทธิ์ตั๋วอาจเก่ากว่าข้อมูลจริง (ให้หน้ามือถือเตือน)
+  const latestPreviousDayInspectionAt = rawInspectionLogs
+    .map(parseFieldInspectionRow)
+    .filter((row) => row.operationalDate === dayBeforeStr)
+    .reduce((latest, row) => (row.createdAt > latest ? row.createdAt : latest), "");
+  const inspectionCutoff = getInspectionCutoffInstant(targetDateStr);
+
   return {
     date: targetDateStr,
     dayBefore: dayBeforeStr,
+    inspection: {
+      closed: isInspectionClosed(targetDateStr),
+      closesAt: inspectionCutoff ? inspectionCutoff.toISOString() : "",
+      cutoffLabel: INSPECTION_CUTOFF_LABEL,
+    },
+    latestPreviousDayInspectionAt,
     paymentStatus: paymentSnapshot ? "READY" : "UPDATING",
     paymentSnapshotUpdatedAt: paymentSnapshot?.updatedAt || "",
     paymentSourceDate: paymentSnapshot?.sourceDate || dayBeforeStr,

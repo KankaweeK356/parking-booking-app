@@ -57,7 +57,7 @@ export default function Home() {
               className={`btn ${tab === "accounting" ? "btn-primary" : "btn-secondary"}`}
               onClick={() => setTab("accounting")}
             >
-              📊 สรุปยอดตั๋วและการชำระเงิน
+              📊 สรุปยอดและติดตามผล
             </button>
           )}
         </div>
@@ -118,6 +118,12 @@ export default function Home() {
                 ตรวจสอบยอดตั๋วรายวัน ตั๋วล่วงหน้า เทียบยอดจองรายลูกค้า และส่งออกรายงาน
               </div>
             </Link>
+            {canAdmin && (
+              <Link href="/admin/follow-up" className="nav-card">
+                <div className="title">📈 ติดตามลูกค้าและงานจัดพื้นที่</div>
+                <div className="desc">ดูผลการชำระของลูกค้า และผลการบันทึกของทีมจัดพื้นที่ย้อนหลัง</div>
+              </Link>
+            )}
           </div>
         )}
       </div>

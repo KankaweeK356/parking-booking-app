@@ -604,6 +604,50 @@ input[type="password"] {
 .inspection-limit-note { margin: 12px 0 0; padding: 8px 10px; border-radius: 6px; background: #fff7ed; color: #9a3412; font-size: 12px; font-weight: 600; line-height: 1.4; }
 .inspection-modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .inspection-modal-actions .btn { width: 100%; justify-content: center; }
+/* หน้า /mobile แบบใหม่: เลือกลาน/รอบ แท็บรอตรวจ-ตรวจแล้ว ตัวกรองสถานะช่อง */
+.mf-selectors { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mf-selectors label { display: block; font-size: 12px; font-weight: 700; color: var(--gray); margin-bottom: 4px; }
+.mf-select { width: 100%; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--navy-dark); font-size: 15px; font-weight: 700; padding: 0 10px; }
+.mf-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 10px 0 0; font-size: 12px; color: var(--gray); }
+.mf-closed { margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #475569; font-size: 13px; font-weight: 700; }
+.mf-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+.mf-tab { min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--navy-dark); font-size: 14px; font-weight: 700; cursor: pointer; }
+.mf-tab.is-active { background: var(--navy); border-color: var(--navy); color: #fff; }
+.mf-list { display: grid; gap: 6px; margin-bottom: 14px; }
+.mf-empty { margin: 0 0 12px; padding: 10px 0; text-align: center; font-size: 13px; color: var(--gray); }
+.mf-hint { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: #fffbeb; color: #92400e; font-size: 12px; font-weight: 600; }
+.mf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.mf-chip { min-height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; background: #fff; color: var(--navy-dark); font-size: 13px; font-weight: 700; cursor: pointer; }
+.mf-chip.is-active { background: var(--navy); border-color: var(--navy); color: #fff; }
+
+/* หน้าติดตามลูกค้าและงานจัดพื้นที่ (Admin) */
+.fu-page { max-width: 760px; }
+.fu-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fu-dates label { display: block; font-size: 12px; font-weight: 700; color: var(--gray); margin-bottom: 4px; }
+.fu-dates input { width: 100%; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; font-size: 15px; }
+.fu-quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+.fu-note { margin: 10px 0 0; font-size: 12px; color: var(--gray); }
+.fu-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 12px 0; }
+.fu-tab { min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--navy-dark); font-size: 15px; font-weight: 700; cursor: pointer; }
+.fu-tab.is-active { background: var(--navy); border-color: var(--navy); color: #fff; }
+.fu-title { margin: 0 0 12px; font-size: 16px; color: var(--navy-dark); }
+.fu-sub { margin: 16px 0 8px; font-size: 14px; color: var(--navy-dark); }
+.fu-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.fu-summary > div { display: flex; flex-direction: column; gap: 2px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; }
+.fu-summary strong { font-size: 22px; color: var(--navy-dark); }
+.fu-summary span { font-size: 12px; color: var(--gray); font-weight: 600; }
+.fu-table-wrap { overflow-x: auto; }
+.fu-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fu-table th { text-align: left; padding: 8px 6px; border-bottom: 2px solid var(--border); color: var(--gray); font-size: 12px; white-space: nowrap; }
+.fu-table td { padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.fu-table td small { display: block; font-size: 11px; color: var(--gray); }
+.fu-row { cursor: pointer; }
+.fu-row:hover { background: #f1f5f9; }
+.fu-bad { color: #b91c1c; font-weight: 700; }
+.fu-warn { color: #b45309; font-weight: 700; }
+.fu-empty { padding: 14px 0; text-align: center; color: var(--gray); font-size: 13px; }
+.fu-back { margin-bottom: 8px; padding: 0; border: 0; background: transparent; color: var(--navy); font-size: 13px; font-weight: 700; cursor: pointer; }
+
 .print-only { display: none; }
 .print-dashboard-header { margin: 0 0 10px; color: #111827; }
 .print-dashboard-header h1 { margin: 0; color: var(--navy); font-size: 19px; }

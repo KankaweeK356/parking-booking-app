@@ -123,6 +123,52 @@ export function getCurrentOperationalBlock(now = new Date()) {
   }) || OPERATIONAL_TIME_BLOCKS[0];
 }
 
+// ---------- กติกาเวลาของการตรวจเช็กหน้างาน (ทุกอย่างอิงเวลาไทย UTC+7 ไม่มี daylight saving) ----------
+// ปิดบันทึกทุกรอบของวันปฏิบัติการ D เวลา 05:50 ของวันปฏิทินถัดไป เพื่อให้รอบเช้า (cron 06:xx) คำนวณสิทธิ์ได้ครบก่อน 07:00
+export const INSPECTION_CUTOFF_LABEL = "05:50";
+const INSPECTION_CUTOFF_MINUTES = 5 * 60 + 50;
+
+function bangkokInstant(isoDate, dayOffset, hour, minute) {
+  const [year, month, day] = String(isoDate || "").split("-").map(Number);
+  if (!year || !month || !day) return null;
+  return new Date(Date.UTC(year, month - 1, day + dayOffset, hour - 7, minute));
+}
+
+export function getInspectionCutoffInstant(operationalDate) {
+  return bangkokInstant(operationalDate, 1, Math.floor(INSPECTION_CUTOFF_MINUTES / 60), INSPECTION_CUTOFF_MINUTES % 60);
+}
+
+export function isInspectionClosed(operationalDate, now = new Date()) {
+  const cutoff = getInspectionCutoffInstant(operationalDate);
+  return Boolean(cutoff) && now.getTime() >= cutoff.getTime();
+}
+
+export function getRoundStartInstant(operationalDate, startTime) {
+  if (!isOperationalTimeBlock(startTime)) return null;
+  const [hour, minute] = String(startTime).split(":").map(Number);
+  return bangkokInstant(operationalDate, hour < 7 ? 1 : 0, hour, minute);
+}
+
+export function getRoundEndInstant(operationalDate, startTime) {
+  const start = getRoundStartInstant(operationalDate, startTime);
+  return start ? new Date(start.getTime() + 4 * 60 * 60 * 1000) : null;
+}
+
+export function hasRoundStarted(operationalDate, startTime, now = new Date()) {
+  const start = getRoundStartInstant(operationalDate, startTime);
+  return Boolean(start) && now.getTime() >= start.getTime();
+}
+
+// ในรอบ = บันทึกก่อนรอบนั้นสิ้นสุด, ย้อนหลัง = บันทึกหลังรอบนั้นสิ้นสุดแล้ว
+export const INSPECTION_TIMING_IN_ROUND = "ในรอบ";
+export const INSPECTION_TIMING_BACKFILL = "ย้อนหลัง";
+export function classifyInspectionTiming(operationalDate, startTime, createdAt) {
+  const end = getRoundEndInstant(operationalDate, startTime);
+  const created = new Date(createdAt);
+  if (!end || Number.isNaN(created.getTime())) return "";
+  return created.getTime() >= end.getTime() ? INSPECTION_TIMING_BACKFILL : INSPECTION_TIMING_IN_ROUND;
+}
+
 export function getPreviousOperationalBlock(startTime) {
   const index = OPERATIONAL_TIME_VALUES.indexOf(String(startTime || ""));
   return OPERATIONAL_TIME_BLOCKS[(index <= 0 ? OPERATIONAL_TIME_BLOCKS.length : index) - 1];
