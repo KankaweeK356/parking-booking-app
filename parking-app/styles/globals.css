@@ -627,7 +627,7 @@ input[type="password"] {
 .fu-dates input { width: 100%; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; font-size: 15px; }
 .fu-quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
 .fu-note { margin: 10px 0 0; font-size: 12px; color: var(--gray); }
-.fu-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 12px 0; }
+.fu-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 12px 0; }
 .fu-tab { min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--navy-dark); font-size: 15px; font-weight: 700; cursor: pointer; }
 .fu-tab.is-active { background: var(--navy); border-color: var(--navy); color: #fff; }
 .fu-title { margin: 0 0 12px; font-size: 16px; color: var(--navy-dark); }
@@ -797,17 +797,18 @@ input[type="password"] {
 
 /* แท็บการใช้ลาน */
 .fu-usage-row { padding: 8px 0; }
-.fu-usage-row.is-clickable { cursor: pointer; }
-.fu-usage-row.is-clickable:hover { background: #f8fafc; }
 .fu-usage-head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; margin-bottom: 4px; }
 .fu-usage-head span { font-weight: 700; color: var(--navy-dark); }
-.fu-usage-track { height: 16px; border-radius: 8px; background: #e2e8f0; overflow: hidden; }
-.fu-usage-fill { display: block; height: 100%; border-radius: 8px; }
-.fu-usage-high { background: #dc2626; }
-.fu-usage-medium { background: #f59e0b; }
-.fu-usage-low { background: #16a34a; }
-.fu-usage-none { background: #cbd5e1; }
-.fu-usage-row small { display: block; margin-top: 2px; font-size: 12px; color: var(--gray); }
-.fu-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; font-size: 12px; color: var(--gray); }
-.fu-legend i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
-.fu-summary-sentence { margin: 0 0 12px; font-size: 15px; font-weight: 700; color: var(--navy-dark); }
+.fu-usage-track { height: 14px; border-radius: 4px; background: #e2e8f0; overflow: hidden; }
+.fu-usage-fill { display: block; height: 100%; border-radius: 0 4px 4px 0; background: #257de0; }
+.fu-lead { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; font-size: 14px; line-height: 1.7; }
+.fu-lead p { margin: 0; }
+.fu-link { padding: 0; border: 0; background: none; font: inherit; color: #1d4ed8; text-align: left; text-decoration: underline; cursor: pointer; }
+.fu-badge { display: table; margin-top: 2px; padding: 1px 6px; white-space: nowrap; border-radius: 6px; background: #fef2f2; color: #b91c1c; font-size: 11px; font-weight: 700; }
+.fu-heat { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 2px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.fu-heat th { padding: 4px 0; color: var(--gray); font-size: 11px; font-weight: 600; text-align: center; }
+.fu-heat td { padding: 8px 0; border-radius: 4px; text-align: center; }
+.fu-heat .fu-heat-name { width: 30%; text-align: left; overflow-wrap: anywhere; }
+.fu-heat .fu-heat-total { font-weight: 700; }
+.fu-heat-none { color: var(--gray); }
+.fu-heat-sum td { border-top: 2px solid var(--border); font-weight: 700; }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildLateTickets, buildLotUsage, usageLevel } from "../lib/lot-usage.js";
+import { buildLotUsage, usageLevel } from "../lib/lot-usage.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -85,19 +85,6 @@ test("ไม่มีข้อมูลเลย = summary เป็น null ไ
   const result = buildLotUsage({ days: [], slotCountByLot });
   assert.equal(result.summary, null);
   assert.equal(result.coverage.withData, 0);
-});
-
-test("จ่ายหลังรอบเริ่ม = ตั๋วที่ซื้อหลังรอบเริ่มและถูกใช้ครอบช่องเกิน ไม่ซ้ำตามจำนวนลาน", () => {
-  const days = [{
-    groups: [
-      group({ lot: "A", onSiteExtra: 1, extraSlots: 1, ticketsDuringRound: 5 }),
-      group({ lot: "B", onSiteExtra: 1, extraSlots: 1, ticketsDuringRound: 5 }),
-      group({ docId: "D2", customer: "ข", ticketsDuringRound: 7 }),
-    ],
-  }];
-  const late = buildLateTickets(days);
-  assert.equal(late.get("D1"), 2);
-  assert.equal(late.get("D2"), undefined);
 });
 
 console.log(`\n${passed} tests passed`);

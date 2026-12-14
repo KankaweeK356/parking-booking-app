@@ -155,21 +155,3 @@ export function buildLotUsage({ days = [], slotCountByLot = {}, archived = [] })
 
   return { lots: lotResults, rounds: allRounds, summary, coverage, dayCount: days.length };
 }
-
-// "จ่ายหลังรอบเริ่ม" = ตั๋วที่ซื้อหลังรอบเริ่มแล้วและถูกใช้ครอบช่องที่ใช้เกินสิทธิ์ของรอบนั้น (ช่องเพิ่ม/ใช้เกินจ่าย)
-// นับต่อ ลูกค้า+วัน+รอบ ครั้งเดียว ไม่ซ้ำตามจำนวนลาน
-export function buildLateTickets(days = []) {
-  const totals = new Map();
-  days.forEach((day) => {
-    const seen = new Set();
-    (day.groups || []).forEach((group) => {
-      const key = `${customerKey(group)}::${group.startTime}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      const extra = (Number(group.onSiteExtra) || 0) + (Number(group.extraSlots) || 0);
-      const covered = Math.min(Number(group.ticketsDuringRound) || 0, extra);
-      if (covered > 0) totals.set(customerKey(group), (totals.get(customerKey(group)) || 0) + covered);
-    });
-  });
-  return totals;
-}

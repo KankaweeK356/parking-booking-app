@@ -1,8 +1,8 @@
 import { requireRole, ROLE } from "../../../lib/auth";
-import { getCustomerSummaryData, getFieldInspectionLogs, getRoundDaysData } from "../../../lib/sheets";
-import { buildLateTickets } from "../../../lib/lot-usage";
+import { getCustomerDayArchive, getCustomerSummaryData, getFieldInspectionLogs, getRoundDaysData } from "../../../lib/sheets";
+import { buildCustomerDays, buildInspectionCoverage, legacyCustomerDays, summarizeCustomers } from "../../../lib/customer-days";
 import { getCurrentOperationalDateIso, ROUND_PAYMENT_START_DATE } from "../../../lib/operational-day";
-import { buildFollowUp, normalizeFollowUpRange } from "../../../lib/follow-up";
+import { buildStaffFollowUp, normalizeFollowUpRange } from "../../../lib/follow-up";
 
 // แคชในหน่วยความจำสั้น ๆ กันการกดซ้ำอ่านชีตหนักทุกครั้ง (วันที่ปิดแล้วข้อมูลไม่เปลี่ยนบ่อย)
 const CACHE_MS = 55 * 1000;
@@ -32,27 +32,34 @@ export default async function handler(req, res) {
   }
 
   try {
-    const [summary, inspectionLogs] = await Promise.all([
-      getCustomerSummaryData({ mode: "range", startDate: range.from, endDate: range.to }),
+    const hasOldDays = range.from < ROUND_PAYMENT_START_DATE;
+    const [summary, inspectionLogs, roundData, archive] = await Promise.all([
+      hasOldDays ? getCustomerSummaryData({ mode: "range", startDate: range.from, endDate: range.to }) : Promise.resolve({ dailyBreakdown: [] }),
       getFieldInspectionLogs(),
+      getRoundDaysData({ from: range.from, to: range.to }),
+      getCustomerDayArchive({ from: range.from, to: range.to }),
     ]);
-    const followUp = buildFollowUp({ dailyRows: summary.dailyBreakdown, inspectionLogs, from: range.from, to: range.to });
-    // คอลัมน์ "จ่ายหลังรอบเริ่ม": มีเฉพาะวันที่ใช้กติกาจ่ายก่อนรอบ (ถ้าช่วงที่เลือกก่อนวันเริ่ม จะไม่มีตัวเลข)
-    let lateTickets = null;
-    try {
-      const roundData = await getRoundDaysData({ from: range.from, to: range.to });
-      if (roundData.days.length > 0) {
-        const late = buildLateTickets(roundData.days);
-        lateTickets = {};
-        late.forEach((count, key) => { lateTickets[key] = count; });
-        followUp.customers.customers.forEach((customer) => {
-          customer.lateTickets = late.get(customer.docId || customer.customerName) || 0;
-        });
-      }
-    } catch (roundErr) {
-      console.error("Late tickets error:", roundErr);
-    }
-    const payload = { ok: true, maxDate: range.maxDate, startDate: ROUND_PAYMENT_START_DATE, lateTicketsAvailable: lateTickets !== null, ...followUp };
+
+    // แต่ละวันใช้กติกาที่มีผลในวันนั้น: ก่อนวันเริ่ม = ตัวเลขที่บันทึกไว้, หลังวันเริ่ม = คำนวณรายรอบ (หรือผลที่เก็บไว้ ถ้าตั๋ว MIS ไม่ครอบคลุมแล้ว)
+    const oldRows = legacyCustomerDays((summary.dailyBreakdown || []).filter((row) => row.date < ROUND_PAYMENT_START_DATE));
+    const liveDates = new Set(roundData.days.map((day) => day.date));
+    const liveRows = roundData.days.flatMap((day) => buildCustomerDays(day));
+    const archivedRows = archive.filter((row) => row.date >= ROUND_PAYMENT_START_DATE && !liveDates.has(row.date));
+    const archivedDates = new Set(archivedRows.map((row) => row.date));
+
+    const staff = buildStaffFollowUp(inspectionLogs, { from: range.from, to: range.to });
+    staff.coverage = buildInspectionCoverage(roundData.needs, inspectionLogs);
+
+    const payload = {
+      ok: true,
+      range: { from: range.from, to: range.to },
+      maxDate: range.maxDate,
+      startDate: ROUND_PAYMENT_START_DATE,
+      missingDays: roundData.skippedDays.filter((date) => !archivedDates.has(date)),
+      ticketsStale: roundData.ticketsStale,
+      customers: summarizeCustomers([...oldRows, ...liveRows, ...archivedRows]),
+      staff,
+    };
     cache.set(cacheKey, { payload, expiresAt: Date.now() + CACHE_MS });
     return res.status(200).json(payload);
   } catch (err) {

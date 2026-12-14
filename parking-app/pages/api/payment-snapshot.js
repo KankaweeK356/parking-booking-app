@@ -1,4 +1,4 @@
-import { appendPaymentRefreshState, archiveLotUsageDays, cleanupOldPaymentSnapshots, createPaymentSnapshot, getPaymentRefreshState, getPaymentSnapshot } from "../../lib/sheets";
+import { appendPaymentRefreshState, archiveRoundResults, cleanupOldPaymentSnapshots, createPaymentSnapshot, getPaymentRefreshState, getPaymentSnapshot } from "../../lib/sheets";
 import { addDaysToIso, getBangkokCalendarDateIso, getBangkokMinutesAfterMidnight, ROUND_PAYMENT_START_DATE } from "../../lib/operational-day";
 import { archiveTargetDates } from "../../lib/usage-archive";
 import { requireRole, ROLE } from "../../lib/auth";
@@ -36,13 +36,13 @@ export default async function handler(req, res) {
         // ล้างแถวเก่ากว่า 30 วันหลังสร้างสำเร็จ (ถ้าล้างไม่สำเร็จ ไม่กระทบการสร้างสิทธิ์)
         let cleanup = null;
         try { cleanup = await cleanupOldPaymentSnapshots(); } catch (cleanupErr) { console.error("Snapshot cleanup failed:", cleanupErr); }
-        // เก็บผลการใช้ลานของวันที่ปิดแล้ว (ย้อน 3 วัน เขียนเฉพาะวันที่ยังไม่มี) ก่อนตั๋วใน MIS จะหมดช่วงเก็บ
-        let usageArchive = null;
+        // เก็บผลการใช้ลานและผลรายลูกค้าของวันที่ปิดแล้ว (ย้อน 3 วัน เขียนเฉพาะวันที่ยังไม่มี) ก่อนตั๋วใน MIS จะหมดช่วงเก็บ
+        let roundArchive = null;
         try {
           const dates = archiveTargetDates(getBangkokCalendarDateIso(), ROUND_PAYMENT_START_DATE, addDaysToIso);
-          usageArchive = await archiveLotUsageDays(dates);
-        } catch (archiveErr) { console.error("Lot usage archive failed:", archiveErr); }
-        return res.status(200).json({ ok: true, ...result, cleanup, usageArchive });
+          roundArchive = await archiveRoundResults(dates);
+        } catch (archiveErr) { console.error("Round result archive failed:", archiveErr); }
+        return res.status(200).json({ ok: true, ...result, cleanup, roundArchive });
       } catch (err) { return res.status(500).json({ error: err.message }); }
     }
     const session = await requireRole(req, res, [ROLE.ADMIN, ROLE.CS, ROLE.FIELD]);

@@ -18,6 +18,7 @@ import { resolveTicketInstant } from "./ticket-time.js";
 import { computeRoundPayments, roundStartMs } from "./round-payment.js";
 import { planSnapshotCleanup } from "./snapshot-cleanup.js";
 import { buildArchiveRows, LOT_USAGE_HEADERS, parseArchiveRows } from "./usage-archive.js";
+import { buildCustomerArchiveRows, buildCustomerDays, CUSTOMER_DAY_HEADERS, inspectionNeedKeys, parseCustomerArchiveRows } from "./customer-days.js";
 import { calculateTicketAmount, TICKET_PRICE_PER_UNIT } from "./ticket-pricing.js";
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -2277,28 +2278,55 @@ export async function cleanupOldPaymentSnapshots() {
   return outcome;
 }
 
-// เก็บผลการใช้ลานรายวัน (ลาน × รอบ) ลงชีต Lot_Usage_Daily เพื่อดูย้อนหลังหลัง MIS ลบตั๋วเก่า — ไม่เขียนซ้ำวันที่มีอยู่แล้ว
-export async function archiveLotUsageDays(dates) {
+// เก็บผลของวันที่ปิดแล้วลงชีต เพื่อดูย้อนหลังหลัง MIS ลบตั๋วเก่า — ไม่เขียนซ้ำวันที่มีอยู่แล้ว
+//  Lot_Usage_Daily = ลาน × รอบ ต่อวัน, Customer_Round_Daily = ลูกค้า ต่อวัน
+export async function archiveRoundResults(dates) {
   const targets = (dates || []).filter(Boolean).sort();
-  if (targets.length === 0) return { archived: [], existing: [], skipped: [] };
+  if (targets.length === 0) return { usage: [], customers: [], skipped: [] };
   await ensureSheet("Lot_Usage_Daily", LOT_USAGE_HEADERS, 2);
+  await ensureSheet("Customer_Round_Daily", CUSTOMER_DAY_HEADERS, 2);
   const sheets = getSheetsClient();
-  const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Lot_Usage_Daily!A2:A", valueRenderOption: "UNFORMATTED_VALUE" }));
-  const have = new Set((res.data.values || []).map((row) => (typeof row[0] === "number" ? isoFromSerial(row[0]) : String(row[0] || "").trim())));
-  const missing = targets.filter((date) => !have.has(date));
-  if (missing.length === 0) return { archived: [], existing: targets, skipped: [] };
+  const storedDates = async (title) => {
+    const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${title}!A2:A`, valueRenderOption: "UNFORMATTED_VALUE" }));
+    return new Set((res.data.values || []).map((row) => (typeof row[0] === "number" ? isoFromSerial(row[0]) : String(row[0] || "").trim())));
+  };
+  const [haveUsage, haveCustomers] = await Promise.all([storedDates("Lot_Usage_Daily"), storedDates("Customer_Round_Daily")]);
+  const missing = targets.filter((date) => !haveUsage.has(date) || !haveCustomers.has(date));
+  if (missing.length === 0) return { usage: [], customers: [], skipped: [] };
   const data = await getRoundDaysData({ from: missing[0], to: missing[missing.length - 1] });
   const recordedAt = formatBangkokDateTime(new Date());
-  const rows = [];
-  const archived = [];
+  const usageRows = [];
+  const customerRows = [];
+  const usage = [];
+  const customers = [];
   data.days.filter((day) => missing.includes(day.date)).forEach((day) => {
-    rows.push(...buildArchiveRows({ date: day.date, groups: day.groups, extras: day.extras, inspectedKeys: day.inspectedKeys, slotCountByLot: data.slotCountByLot, recordedAt }));
-    archived.push(day.date);
+    if (!haveUsage.has(day.date)) {
+      usageRows.push(...buildArchiveRows({ date: day.date, groups: day.groups, extras: day.extras, inspectedKeys: day.inspectedKeys, slotCountByLot: data.slotCountByLot, recordedAt }));
+      usage.push(day.date);
+    }
+    if (!haveCustomers.has(day.date)) {
+      customerRows.push(...buildCustomerArchiveRows(buildCustomerDays(day), recordedAt));
+      customers.push(day.date);
+    }
   });
-  if (rows.length > 0) {
-    await executeWithRetry(() => sheets.spreadsheets.values.append({ spreadsheetId: SHEET_ID, range: "Lot_Usage_Daily!A:J", valueInputOption: "RAW", insertDataOption: "INSERT_ROWS", requestBody: { values: rows } }));
+  const append = (range, values) => (values.length === 0 ? null : executeWithRetry(() => sheets.spreadsheets.values.append({ spreadsheetId: SHEET_ID, range, valueInputOption: "RAW", insertDataOption: "INSERT_ROWS", requestBody: { values } })));
+  await append("Lot_Usage_Daily!A:J", usageRows);
+  await append("Customer_Round_Daily!A:J", customerRows);
+  return { usage, customers, skipped: missing.filter((date) => !data.days.some((day) => day.date === date)) };
+}
+
+// อ่านอย่างเดียว ไม่สร้างแท็บ (ก่อน cron รอบแรกยังไม่มีแท็บ = ไม่มีข้อมูล)
+export async function getCustomerDayArchive({ from, to }) {
+  const sheets = getSheetsClient();
+  let res;
+  try {
+    res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Customer_Round_Daily!A2:J", valueRenderOption: "UNFORMATTED_VALUE" }));
+  } catch (err) {
+    if (String(err?.message || "").includes("Unable to parse range")) return [];
+    throw err;
   }
-  return { archived, existing: targets.filter((date) => have.has(date)), skipped: missing.filter((date) => !archived.includes(date)) };
+  const values = (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
+  return parseCustomerArchiveRows(values).filter((row) => row.date >= from && row.date <= to);
 }
 
 export async function getLotUsageArchive({ from, to }) {
@@ -2312,7 +2340,7 @@ export async function getLotUsageArchive({ from, to }) {
 // ข้อมูลรายรอบของหลายวัน (เฉพาะวันที่ใช้กติกาใหม่) สำหรับหน้าติดตาม/การใช้ลาน — อ่านชีตครั้งเดียวแล้วคำนวณต่อเนื่องทีละวัน
 export async function getRoundDaysData({ from, to }) {
   const firstDate = from < ROUND_PAYMENT_START_DATE ? ROUND_PAYMENT_START_DATE : from;
-  if (firstDate > to) return { days: [], skippedDays: [], ticketsFrom: "", slotCountByLot: {}, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: false };
+  if (firstDate > to) return { days: [], needs: [], skippedDays: [], ticketsFrom: "", slotCountByLot: {}, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: false };
   const [allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo] = await Promise.all([
     getAllBookingRows(),
     getSlotsWithStatus(),
@@ -2335,16 +2363,18 @@ export async function getRoundDaysData({ from, to }) {
   const coveredFromMs = (date) => roundStartMs(addDaysIso(date, -1), "07:00") - 4 * 60 * 60 * 1000;
   let previous = computeRoundDay({ ...common, date: addDaysIso(firstDate, -1) });
   const days = [];
+  const needs = []; // ชุดที่ต้องตรวจ: มาจากการจอง จึงได้ครบทุกวันแม้ตั๋วใน MIS ไม่ครอบคลุมแล้ว
   const skippedDays = [];
   for (let date = firstDate; date <= to; date = addDaysIso(date, 1)) {
     const day = computeRoundDay({ ...common, date, carryInByDoc: previous.carryOutByDoc, carryDeficitInByDoc: previous.carryDeficitOutByDoc });
     previous = day;
+    needs.push({ date, keys: inspectionNeedKeys(day.groups) });
     if (!(earliestTicketMs <= coveredFromMs(date))) { skippedDays.push(date); continue; }
     const inspectedKeys = Array.from(new Set(inspectionLogs.filter((log) => log.operationalDate === date).map((log) => `${log.lot}::${log.startTime}`)));
     days.push({ date, groups: day.groups, extras: day.extras, inspectedKeys });
   }
   const ticketsFrom = Number.isFinite(earliestTicketMs) ? new Date(earliestTicketMs).toISOString() : "";
-  return { days, skippedDays, ticketsFrom, slotCountByLot, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: ticketInfo.stale };
+  return { days, needs, skippedDays, ticketsFrom, slotCountByLot, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: ticketInfo.stale };
 }
 
 export async function getDashboardData(dateStr) {

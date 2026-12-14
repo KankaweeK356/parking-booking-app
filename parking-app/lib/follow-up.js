@@ -24,63 +24,6 @@ export function normalizeFollowUpRange({ from, to, currentOperationalDate }) {
   return { from, to, maxDate };
 }
 
-// สถานะตามผลการชำระของวันนั้น (ผลที่เกิดขึ้นแล้ว ไม่ใช่งานที่ต้องทำ)
-export function paymentOutcome({ booked, paid }) {
-  const b = Number(booked) || 0;
-  const p = Number(paid) || 0;
-  if (b > 0 && p === 0) return { key: "zero", label: "จ่าย 0 (หยุด)" };
-  if (p < b) return { key: "less", label: "จ่ายน้อยกว่าที่จอง" };
-  if (p > b) return { key: "more", label: "จ่ายมากกว่าที่จอง" };
-  return { key: "equal", label: "จ่ายเท่าที่จอง" };
-}
-
-const OUTCOME_KEYS = ["less", "equal", "more", "zero"];
-
-export function buildCustomerFollowUp(dailyRows) {
-  const byCustomer = new Map();
-  (dailyRows || []).forEach((row) => {
-    const key = row.docId || row.customerName;
-    if (!key) return;
-    if (!byCustomer.has(key)) {
-      byCustomer.set(key, {
-        docId: row.docId || "",
-        customerName: row.customerName || "",
-        days: [],
-        counts: { less: 0, equal: 0, more: 0, zero: 0 },
-        booked: 0,
-        paid: 0,
-        shortfall: 0,
-      });
-    }
-    const entry = byCustomer.get(key);
-    if (!entry.customerName && row.customerName) entry.customerName = row.customerName;
-    const booked = Number(row.booked) || 0;
-    const paid = Number(row.paid) || 0;
-    const outcome = paymentOutcome({ booked, paid });
-    const shortfall = Math.max(0, booked - paid);
-    entry.days.push({ date: row.date, booked, paid, shortfall, outcome: outcome.key, outcomeLabel: outcome.label });
-    entry.counts[outcome.key] += 1;
-    entry.booked += booked;
-    entry.paid += paid;
-    entry.shortfall += shortfall;
-  });
-  const customers = Array.from(byCustomer.values()).map((entry) => ({
-    ...entry,
-    days: entry.days.sort((a, b) => a.date.localeCompare(b.date)),
-    daysCount: entry.days.length,
-    problemDays: entry.counts.less + entry.counts.zero,
-  }));
-  customers.sort(
-    (a, b) => b.shortfall - a.shortfall || b.problemDays - a.problemDays || a.docId.localeCompare(b.docId, "th", { numeric: true })
-  );
-  const totals = { customerCount: customers.length, shortfall: 0, counts: { less: 0, equal: 0, more: 0, zero: 0 } };
-  customers.forEach((customer) => {
-    totals.shortfall += customer.shortfall;
-    OUTCOME_KEYS.forEach((key) => { totals.counts[key] += customer.counts[key]; });
-  });
-  return { customers, totals };
-}
-
 function actorKey(log) {
   return log.createdByEmployeeId || log.createdByName || "ไม่ระบุ";
 }
@@ -96,7 +39,10 @@ export function buildStaffFollowUp(inspectionLogs, { from, to }) {
   const byPerson = new Map();
 
   derived.forEach((log) => {
-    if (log.action === "แก้ไข") team.edits += 1; else team.first += 1;
+    // ตรวจครั้งที่ 2 ที่ตัวเลขเท่าเดิมไม่ใช่การแก้ไข — นับเฉพาะที่ตัวเลขเปลี่ยน
+    const changed = log.action === "แก้ไข" && Number(log.previousUsed) !== Number(log.actualUsedSlots);
+    if (log.action !== "แก้ไข") team.first += 1;
+    if (changed) team.edits += 1;
     if (log.timing === "ย้อนหลัง") team.backfill += 1; else team.inRound += 1;
     customerDays.add(`${log.operationalDate}::${log.docId || log.customer}`);
 
@@ -113,7 +59,7 @@ export function buildStaffFollowUp(inspectionLogs, { from, to }) {
     }
     const person = byPerson.get(key);
     person.records += 1;
-    if (log.action === "แก้ไข") person.edits += 1;
+    if (changed) person.edits += 1;
     if (log.timing === "ย้อนหลัง") person.backfill += 1;
     person.days.add(log.operationalDate);
     person.items.push({
@@ -153,12 +99,4 @@ export function buildStaffFollowUp(inspectionLogs, { from, to }) {
     .sort((a, b) => b.records - a.records || a.name.localeCompare(b.name, "th"));
 
   return { team, rounds, people };
-}
-
-export function buildFollowUp({ dailyRows, inspectionLogs, from, to }) {
-  return {
-    range: { from, to },
-    customers: buildCustomerFollowUp(dailyRows),
-    staff: buildStaffFollowUp(inspectionLogs, { from, to }),
-  };
 }
