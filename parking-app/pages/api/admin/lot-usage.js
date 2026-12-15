@@ -9,16 +9,17 @@ import { buildLotUsage, USAGE_THRESHOLDS } from "../../../lib/lot-usage";
 const CACHE_MS = 55 * 1000;
 const cache = new Map();
 
-// ตารางจอง/จ่ายจริง: วันที่ตั๋วยังอยู่ใน MIS คำนวณสด วันที่เก่ากว่านั้นใช้ชุดที่ cron เก็บไว้
+// ตารางจอง/จ่ายจริง: ใช้ข้อมูลที่เก็บถาวรก่อนข้อมูลสด เพื่อให้ตัวเลขย้อนหลังไม่ขยับ
 async function buildReport(range, roundData) {
   const dates = [];
   for (let date = range.from; date <= range.to; date = addDaysToIso(date, 1)) dates.push(date);
   const [liveRows, archive] = await Promise.all([getTicketDayRows(roundData), getTicketDayArchive({ from: range.from, to: range.to })]);
+  const archivedDates = new Set(archive.map((row) => row.date));
   const liveDates = new Set(roundData.days.map((day) => day.date));
-  const archived = archive.filter((row) => !liveDates.has(row.date));
-  const covered = dates.filter((date) => liveDates.has(date) || archived.some((row) => row.date === date));
+  const liveOnly = liveRows.filter((row) => !archivedDates.has(row.date));
+  const covered = dates.filter((date) => archivedDates.has(date) || liveDates.has(date));
   return {
-    ...summarizeTicketReport([...liveRows, ...archived], { slotCountByLot: roundData.slotCountByLot, dates: covered }),
+    ...summarizeTicketReport([...archive, ...liveOnly], { slotCountByLot: roundData.slotCountByLot, dates: covered }),
     coveredDays: covered,
     missingDays: dates.filter((date) => !covered.includes(date)),
   };
@@ -48,11 +49,10 @@ export default async function handler(req, res) {
   try {
     if (req.query.force === "true") clearReportReads();
     const live = await getRoundDaysData({ from: range.from, to: range.to });
-    // วันที่ตั๋ว MIS ไม่ครอบคลุมแล้ว ใช้ผลที่ cron เก็บไว้ในชีต (ไม่มีรายลูกค้า) ถ้ามี
+    // ใช้ข้อมูลที่เก็บถาวรก่อนข้อมูลสด เพื่อให้ตัวเลขย้อนหลังไม่ขยับ
     const archive = await getLotUsageArchive({ from: range.from, to: range.to });
-    const liveDates = new Set(live.days.map((day) => day.date));
-    const archived = archive.filter((row) => !liveDates.has(row.date));
-    const archivedDates = new Set(archived.map((row) => row.date));
+    const archivedDates = new Set(archive.map((row) => row.date));
+    const liveOnlyDays = live.days.filter((day) => !archivedDates.has(day.date));
     const stillSkipped = live.skippedDays.filter((date) => !archivedDates.has(date));
     const report = await buildReport(range, live);
     const payload = {
@@ -65,7 +65,7 @@ export default async function handler(req, res) {
       ticketsStale: live.ticketsStale,
       thresholds: USAGE_THRESHOLDS,
       report,
-      ...buildLotUsage({ days: live.days, slotCountByLot: live.slotCountByLot, archived }),
+      ...buildLotUsage({ days: liveOnlyDays, slotCountByLot: live.slotCountByLot, archived: archive }),
     };
     cache.set(cacheKey, { payload, expiresAt: Date.now() + CACHE_MS });
     return res.status(200).json(payload);

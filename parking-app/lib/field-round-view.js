@@ -16,17 +16,23 @@ export function carryTagText(carryFrom) {
   return `ค้างตั๋ว ${carryFrom.deficit} จากรอบ ${carryFrom.startTime}`;
 }
 
+export function excessTagText(excessTickets) {
+  const count = Number(excessTickets) || 0;
+  return count > 0 ? `ตั๋วเกิน ${count}` : "";
+}
+
 // แถวรายชื่อลูกค้าของลานหนึ่งในรอบปัจจุบัน เรียงตามเลขช่องน้อยสุดของลูกค้า
 // ประเภท 1 = จ่ายครบตามจอง ไม่มีค้างตั๋ว (ปุ่ม "จำนวนถูกต้อง"/"แก้จำนวน")
 // ประเภท 2 = จ่ายไม่เท่าจอง หรือมีค้างตั๋วจากรอบก่อน (ปุ่ม "ตรวจ")
 export function buildFieldRows({ groups = [], inspections = [], lot, startTime }) {
   return groups
-    .filter((group) => group.lot === lot && group.startTime === startTime && group.isCurrentRound)
+    .filter((group) => group.lot === lot && group.startTime === startTime && group.isCurrentRound && (group.contracted || 0) > 0)
     .map((group) => {
       const key = customerKey(group);
       const history = inspections.filter((log) => customerKey(log) === key && log.lot === lot && log.startTime === startTime);
       const numbers = (group.slotNumbers || []).map(numberValue);
       const carry = carryTagText(group.carryFrom);
+      const excessTickets = Number(group.excessTickets) || 0;
       return {
         key: `${key}::${lot}`,
         docId: group.docId,
@@ -37,6 +43,8 @@ export function buildFieldRows({ groups = [], inspections = [], lot, startTime }
         paid: group.paid,
         actualUsed: group.actualUsed,
         extraSlots: group.extraSlots || 0,
+        excessTickets,
+        excessTag: excessTagText(excessTickets),
         carryFrom: group.carryFrom || null,
         carryTag: carry,
         rowType: group.paid === group.contracted && !carry ? 1 : 2,
@@ -47,6 +55,25 @@ export function buildFieldRows({ groups = [], inspections = [], lot, startTime }
       };
     })
     .sort((a, b) => a.minSlotNumber - b.minSlotNumber || String(a.customer).localeCompare(String(b.customer), "th"));
+}
+
+// แถวคนไม่ได้จองที่มีตั๋วในรอบปัจจุบัน (เรียงตามเวลาตีตั๋วใบแรก)
+export function buildUnbookedRows(unbooked = []) {
+  return [...(unbooked || [])]
+    .filter((item) => (Number(item?.tickets) || 0) > 0)
+    .sort((a, b) => {
+      const timeA = String(a.times?.[0] || "99:99");
+      const timeB = String(b.times?.[0] || "99:99");
+      return timeA.localeCompare(timeB) || String(a.customer || a.docId || "").localeCompare(String(b.customer || b.docId || ""), "th");
+    })
+    .map((item) => ({
+      key: customerKey(item),
+      docId: item.docId || "",
+      customer: item.customer || "",
+      tickets: Number(item.tickets) || 0,
+      tag: "ไม่ได้จอง",
+      timesText: (item.times || []).join(", "),
+    }));
 }
 
 // แยกแถวของแท็บ "ตรวจครั้งที่ N": ยังไม่ตรวจครั้งที่ N อยู่บน, ตรวจครั้งที่ N แล้วอยู่ล่าง (พับ)

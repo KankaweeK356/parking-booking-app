@@ -2343,7 +2343,7 @@ export async function archiveRoundResults(dates) {
 export async function getTicketDayRows({ days, tickets }) {
   const masterList = await getMasterList().catch(() => []);
   const names = new Map(masterList.map((item) => [item.docId, item.name]));
-  return days.flatMap((day) => buildTicketDays({ date: day.date, customers: buildCustomerDays(day), tickets, names }));
+  return days.flatMap((day) => buildTicketDays({ date: day.date, customers: buildCustomerDays(day), tickets, names, carryInByDoc: day.carryInByDoc }));
 }
 
 // ---------- การอ่านของหน้ารายงาน (Admin) ----------
@@ -2412,12 +2412,13 @@ export async function getRoundDaysData({ from, to }) {
   const needs = []; // ชุดที่ต้องตรวจ: มาจากการจอง จึงได้ครบทุกวันแม้ตั๋วใน MIS ไม่ครอบคลุมแล้ว
   const skippedDays = [];
   for (let date = firstDate; date <= to; date = addDaysIso(date, 1)) {
-    const day = computeRoundDay({ ...common, date, carryInByDoc: previous.carryOutByDoc, carryDeficitInByDoc: previous.carryDeficitOutByDoc });
+    const carryInByDoc = previous.carryOutByDoc;
+    const day = computeRoundDay({ ...common, date, carryInByDoc, carryDeficitInByDoc: previous.carryDeficitOutByDoc });
     previous = day;
     needs.push({ date, keys: inspectionNeedKeys(day.groups) });
     if (!(earliestTicketMs <= coveredFromMs(date))) { skippedDays.push(date); continue; }
     const inspectedKeys = Array.from(new Set(inspectionLogs.filter((log) => log.operationalDate === date).map((log) => `${log.lot}::${log.startTime}`)));
-    days.push({ date, groups: day.groups, extras: day.extras, inspectedKeys });
+    days.push({ date, groups: day.groups, extras: day.extras, inspectedKeys, carryInByDoc });
   }
   const ticketsFrom = Number.isFinite(earliestTicketMs) ? new Date(earliestTicketMs).toISOString() : "";
   return { days, needs, skippedDays, tickets: ticketInfo.tickets, ticketsFrom, slotCountByLot, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: ticketInfo.stale };
@@ -2618,6 +2619,48 @@ export async function getDashboardData(dateStr) {
       else unpaidBookings.push(bookingInfo);
     });
 
+    const customerDays = buildCustomerDays({ date: targetDateStr, groups: current.groups });
+    const masterListForTickets = await getMasterList().catch(() => []);
+    const namesByDoc = new Map(masterListForTickets.map((item) => [item.docId, item.name]));
+    const ticketDays = buildTicketDays({
+      date: targetDateStr,
+      customers: customerDays,
+      tickets,
+      names: namesByDoc,
+      carryInByDoc: previousDay.carryOutByDoc,
+    });
+    const excessByGroupKey = new Map();
+    ticketDays.forEach((row) => {
+      const key = row.docId || row.customer;
+      if (!key) return;
+      row.slots.forEach((slot) => {
+        if (slot.extra > 0) excessByGroupKey.set(`${key}::${slot.lot}::${slot.startTime}`, slot.extra);
+      });
+    });
+
+    const currentRoundTime =
+      current.groups.find((group) => group.isCurrentRound)?.startTime ||
+      (targetDateStr === currentOperationalDate ? getCurrentOperationalBlock(new Date(nowMs))?.startTime : null) ||
+      null;
+    const bookedCustomerKeys = new Set(customerDays.filter((c) => c.booked > 0).map((c) => c.docId || c.customer));
+    const urgentInCurrentRound = new Set(
+      targetExtras
+        .filter((extra) => extra.startTime === currentRoundTime)
+        .map((extra) => extra.docId || extra.customer),
+    );
+    const unbooked = !currentRoundTime
+      ? []
+      : ticketDays
+          .filter((row) => {
+            const key = row.docId || row.customer;
+            return key && !bookedCustomerKeys.has(key) && !urgentInCurrentRound.has(key);
+          })
+          .map((row) => {
+            const times = row.walkins.filter((item) => item.startTime === currentRoundTime).map((item) => item.time);
+            return { docId: row.docId, customer: row.customer, tickets: times.length, times };
+          })
+          .filter((item) => item.tickets > 0);
+
     roundPayment = {
       model: "round",
       computedAt: new Date().toISOString(),
@@ -2626,25 +2669,30 @@ export async function getDashboardData(dateStr) {
       ticketsNote: ticketInfo.reason,
       groups: current.groups
         .filter((group) => group.roundReached)
-        .map((group) => ({
-          docId: group.docId,
-          customer: group.customer,
-          lot: group.lot,
-          startTime: group.startTime,
-          isCurrentRound: group.isCurrentRound,
-          roundEnded: group.roundEnded,
-          contracted: group.contracted,
-          paid: group.paid,
-          actualUsed: group.actualUsed,
-          hasOverride: group.hasOverride,
-          checkedAt: group.checkedAt,
-          inspectionCount: group.inspectionCount,
-          extraSlots: group.extraSlots,
-          deficit: group.deficit,
-          carryFrom: group.carryFrom,
-          slotCodes: group.slots,
-          slotNumbers: group.slots.map((code) => slotNumberByCode.get(code) || code),
-        })),
+        .map((group) => {
+          const gKey = `${group.docId || group.customer}::${group.lot}::${group.startTime}`;
+          return {
+            docId: group.docId,
+            customer: group.customer,
+            lot: group.lot,
+            startTime: group.startTime,
+            isCurrentRound: group.isCurrentRound,
+            roundEnded: group.roundEnded,
+            contracted: group.contracted,
+            paid: group.paid,
+            actualUsed: group.actualUsed,
+            hasOverride: group.hasOverride,
+            checkedAt: group.checkedAt,
+            inspectionCount: group.inspectionCount,
+            extraSlots: group.extraSlots,
+            excessTickets: excessByGroupKey.get(gKey) || 0,
+            deficit: group.deficit,
+            carryFrom: group.carryFrom,
+            slotCodes: group.slots,
+            slotNumbers: group.slots.map((code) => slotNumberByCode.get(code) || code),
+          };
+        }),
+      unbooked,
       // ประวัติการตรวจของวันนี้ เรียงตามเวลา (ใช้แสดงผลตรวจครั้งที่ 1 ในแท็บครั้งที่ 2)
       inspections: inspectionLogsAll
         .filter((log) => log.operationalDate === targetDateStr)

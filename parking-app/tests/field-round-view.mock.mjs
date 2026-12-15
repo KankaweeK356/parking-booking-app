@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   buildFieldRows,
+  buildUnbookedRows,
   canAddExtra,
   cancellableExtras,
   carryTagText,
@@ -133,6 +134,35 @@ test("จัดพื้นที่ยกเลิกได้เฉพาะ�
 test("ไม่มีข้อมูล = ไม่พัง", () => {
   assert.deepEqual(buildFieldRows({ lot: "A", startTime: "07:00" }), []);
   assert.deepEqual(splitRowsForTab([], 1), { pending: [], done: [] });
+});
+
+test("ป้ายตั๋วเกิน: excessTickets=2 → 'ตั๋วเกิน 2', 0 หรือไม่มี → ''", () => {
+  const rows = buildFieldRows({
+    groups: [
+      { ...base, docId: "E1", customer: "ก", contracted: 1, paid: 1, actualUsed: 1, excessTickets: 2, slotNumbers: ["1"], slotCodes: ["A1"] },
+      { ...base, docId: "E2", customer: "ข", contracted: 1, paid: 1, actualUsed: 1, excessTickets: 0, slotNumbers: ["2"], slotCodes: ["A2"] },
+      { ...base, docId: "E3", customer: "ค", contracted: 1, paid: 1, actualUsed: 1, slotNumbers: ["3"], slotCodes: ["A3"] },
+    ],
+    lot: "A",
+    startTime: "07:00",
+  });
+  assert.deepEqual(rows.map((r) => [r.docId, r.excessTickets, r.excessTag]), [
+    ["E1", 2, "ตั๋วเกิน 2"],
+    ["E2", 0, ""],
+    ["E3", 0, ""],
+  ]);
+});
+
+test("buildUnbookedRows เรียงตามเวลาตีและติดป้าย 'ไม่ได้จอง'", () => {
+  const rows = buildUnbookedRows([
+    { docId: "U2", customer: "นายข", tickets: 2, times: ["09:15", "09:40"] },
+    { docId: "U1", customer: "นายก", tickets: 1, times: ["07:20"] },
+  ]);
+  assert.deepEqual(rows, [
+    { key: "U1", docId: "U1", customer: "นายก", tickets: 1, tag: "ไม่ได้จอง", timesText: "07:20" },
+    { key: "U2", docId: "U2", customer: "นายข", tickets: 2, tag: "ไม่ได้จอง", timesText: "09:15, 09:40" },
+  ]);
+  assert.deepEqual(buildUnbookedRows([]), []);
 });
 
 console.log(`\n${passed} tests passed`);
