@@ -4,13 +4,9 @@
 
 import {
   getTransectionRows,
-  getUrgentAccessLogs,
-  getFieldInspectionLogs,
-  getSlotsWithStatus,
+  getReportSources,
   computeDailyInspectionAdjustments,
-  getAllBookingRows,
   getMasterList,
-  getBookingAdjustments,
   saveAccountingArchive,
   getAccountingArchive,
   getCustomerSummaryData,
@@ -80,12 +76,13 @@ export async function getRevenueReconciliationData({ startDate, endDate, autoArc
     customerDayArchive,
   ] = await Promise.all([
     getTransectionRows(),
-    getUrgentAccessLogs(),
-    getFieldInspectionLogs().catch(() => []),
-    getSlotsWithStatus().catch(() => []),
-    getAllBookingRows(),
+    // ใช้ชุดเดียวกับการคำนวณรายรอบ จะได้ไม่อ่านแท็บเดิมสองรอบ
+    getReportSources().then((sources) => sources.urgentLogs),
+    getReportSources().then((sources) => sources.inspectionLogs),
+    getReportSources().then((sources) => sources.slotsWithStatus),
+    getReportSources().then((sources) => sources.allBookings),
     getMasterList(),
-    getBookingAdjustments(),
+    getReportSources().then((sources) => sources.adjustments),
     getAccountingArchive({ startDate: sDate, endDate: eDate }).catch((err) => {
       console.warn("Failed to fetch accounting archive:", err.message);
       return { customerSummary: [], rawTransactions: [], archivedDates: new Set() };

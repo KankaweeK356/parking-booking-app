@@ -12,6 +12,7 @@
 //   tbt_DailyFee (Transection): Header แถว 1, ข้อมูลแถว 2+ [BoothCode, Docdate, Quantity, CreateDate]
 
 import { google } from "googleapis";
+import { createReadCache } from "./read-cache.js";
 import { formatBangkokDateTime, getBangkokCalendarDateIso, getCurrentOperationalBlock, getCurrentOperationalDateIso, getInspectionCutoffInstant, getUrgentAccessDefaultDateIso, INSPECTION_CUTOFF_LABEL, isBeforeOperationalBlockStart, isInspectionClosed, isOperationalTimeBlock, isRoundPaymentActive, isVerticalAllocationActive, ROUND_PAYMENT_START_DATE } from "./operational-day.js";
 import { describeNewInspection } from "./inspection-audit.js";
 import { resolveTicketInstant } from "./ticket-time.js";
@@ -2345,54 +2346,59 @@ export async function getTicketDayRows({ days, tickets }) {
   return days.flatMap((day) => buildTicketDays({ date: day.date, customers: buildCustomerDays(day), tickets, names }));
 }
 
-// อ่านอย่างเดียว ไม่สร้างแท็บ
-export async function getTicketDayArchive({ from, to }) {
-  const sheets = getSheetsClient();
-  let res;
-  try {
-    res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Ticket_Day_Daily!A2:F", valueRenderOption: "UNFORMATTED_VALUE" }));
-  } catch (err) {
-    if (String(err?.message || "").includes("Unable to parse range")) return [];
-    throw err;
-  }
-  const values = (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
-  return parseTicketArchiveRows(values).filter((row) => row.date >= from && row.date <= to);
+// ---------- การอ่านของหน้ารายงาน (Admin) ----------
+// เก็บผลอ่านไว้สั้น ๆ: เปลี่ยนแท็บ/เปลี่ยนวันที่ไม่ต้องอ่านชีตใหม่ (ห้ามใช้กับขั้นตอนจองหรือบันทึก)
+const reportReads = createReadCache({ ttlMs: 55 * 1000 });
+export function clearReportReads() { reportReads.clear(); }
+
+// ทั้งแท็บ (กรองช่วงวันที่ทีหลัง) จึงใช้ซ้ำได้ทุกช่วงวันที่ — ยังไม่มีแท็บ = ไม่มีข้อมูล
+function readArchiveValues(range) {
+  return reportReads.read(range, async () => {
+    const sheets = getSheetsClient();
+    try {
+      const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range, valueRenderOption: "UNFORMATTED_VALUE" }));
+      return (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
+    } catch (err) {
+      if (String(err?.message || "").includes("Unable to parse range")) return [];
+      throw err;
+    }
+  });
 }
 
-// อ่านอย่างเดียว ไม่สร้างแท็บ (ก่อน cron รอบแรกยังไม่มีแท็บ = ไม่มีข้อมูล)
+// อ่านอย่างเดียว ไม่สร้างแท็บ
+export async function getTicketDayArchive({ from, to }) {
+  return parseTicketArchiveRows(await readArchiveValues("Ticket_Day_Daily!A2:F")).filter((row) => row.date >= from && row.date <= to);
+}
+
+// อ่านอย่างเดียว ไม่สร้างแท็บ (ก่อน cron รอบแรกยังไม่มีแท็บ)
 export async function getCustomerDayArchive({ from, to }) {
-  const sheets = getSheetsClient();
-  let res;
-  try {
-    res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Customer_Round_Daily!A2:K", valueRenderOption: "UNFORMATTED_VALUE" }));
-  } catch (err) {
-    if (String(err?.message || "").includes("Unable to parse range")) return [];
-    throw err;
-  }
-  const values = (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
-  return parseCustomerArchiveRows(values).filter((row) => row.date >= from && row.date <= to);
+  return parseCustomerArchiveRows(await readArchiveValues("Customer_Round_Daily!A2:K")).filter((row) => row.date >= from && row.date <= to);
 }
 
 export async function getLotUsageArchive({ from, to }) {
-  await ensureSheet("Lot_Usage_Daily", LOT_USAGE_HEADERS, 2);
-  const sheets = getSheetsClient();
-  const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Lot_Usage_Daily!A2:J", valueRenderOption: "UNFORMATTED_VALUE" }));
-  const values = (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
-  return parseArchiveRows(values).filter((row) => row.date >= from && row.date <= to);
+  return parseArchiveRows(await readArchiveValues("Lot_Usage_Daily!A2:J")).filter((row) => row.date >= from && row.date <= to);
+}
+
+// ข้อมูลดิบที่การคำนวณรายรอบใช้ อ่านชุดเดียวใช้ร่วมกันทุกหน้ารายงาน
+export function getReportSources() {
+  return reportReads.read("sources", async () => {
+    const [allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo] = await Promise.all([
+      getAllBookingRows(),
+      getSlotsWithStatus(),
+      getUrgentAccessLogs(),
+      getBookingAdjustments(),
+      getFieldInspectionLogs(),
+      getRoundTickets(),
+    ]);
+    return { allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo };
+  });
 }
 
 // ข้อมูลรายรอบของหลายวัน (เฉพาะวันที่ใช้กติกาใหม่) สำหรับหน้าติดตาม/การใช้ลาน — อ่านชีตครั้งเดียวแล้วคำนวณต่อเนื่องทีละวัน
 export async function getRoundDaysData({ from, to }) {
   const firstDate = from < ROUND_PAYMENT_START_DATE ? ROUND_PAYMENT_START_DATE : from;
   if (firstDate > to) return { days: [], needs: [], skippedDays: [], tickets: [], ticketsFrom: "", slotCountByLot: {}, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: false };
-  const [allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo] = await Promise.all([
-    getAllBookingRows(),
-    getSlotsWithStatus(),
-    getUrgentAccessLogs(),
-    getBookingAdjustments(),
-    getFieldInspectionLogs(),
-    getRoundTickets(),
-  ]);
+  const { allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo } = await getReportSources();
   const slotNumberByCode = new Map(slotsWithStatus.map((slot) => [slot.slotCode, slot.number]));
   const slotCountByLot = countSlotsByLot(slotsWithStatus);
   const nowMs = Date.now();

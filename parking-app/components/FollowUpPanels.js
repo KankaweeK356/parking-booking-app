@@ -30,11 +30,17 @@ function followFirst(customers) {
   ];
 }
 
-function RuleNotes({ from, startDate, missingDays }) {
+// ป้ายของวันที่แสดงจากยอดที่ระบบเดิมบันทึกไว้
+const OldLogicTag = () => <span className="fu-tag">logic เก่า</span>;
+
+function RuleNotes({ from, startDate, missingDays, recordedDays }) {
   return (
     <>
       {from < startDate && (
-        <p className="fu-note">วันก่อน {thaiDate(startDate)} ใช้กติกาเดิม (นับตั๋วของเมื่อวาน) จึงไม่มียอดจ่ายช้า</p>
+        <p className="fu-note"><OldLogicTag /> วันก่อน {thaiDate(startDate)} ใช้กติกาเดิม (นับตั๋วของเมื่อวาน) จึงไม่มียอดจ่ายช้า</p>
+      )}
+      {recordedDays.length > 0 && (
+        <p className="fu-note"><OldLogicTag /> {recordedDays.map(shortDate).join(", ")} แสดงจากยอดที่บันทึกไว้ เพราะตั๋วใน MIS ย้อนไม่ถึงแล้ว · ไม่ได้แยกจ่ายก่อนรอบ/จ่ายช้า (ยอดจ่ายรวมอยู่ในช่องจ่ายก่อนรอบ)</p>
       )}
       {missingDays.length > 0 && (
         <div className="alert alert-warning">ไม่รวม {missingDays.length} วัน ({missingDays.map(shortDate).join(", ")}) เพราะตั๋วใน MIS ย้อนไม่ถึงแล้ว และยังไม่ได้เก็บไว้</div>
@@ -66,7 +72,7 @@ function SlotDetail({ slots }) {
   );
 }
 
-export function CustomerPanel({ customers, tickets, from, to, startDate, missingDays = [], openCustomer, setOpenCustomer }) {
+export function CustomerPanel({ customers, tickets, from, to, startDate, missingDays = [], recordedDays = [], oldLogicDays = [], openCustomer, setOpenCustomer }) {
   const [openDay, setOpenDay] = useState(null);
   const customer = openCustomer ? customers.customers.find((c) => customerId(c) === openCustomer) : null;
   const multiDay = from !== to;
@@ -94,10 +100,10 @@ export function CustomerPanel({ customers, tickets, from, to, startDate, missing
                 return (
                   <Fragment key={day.date}>
                     <tr className="fu-row" onClick={() => setOpenDay(open ? null : day.date)}>
-                      <td>{shortDate(day.date)}{customer.days.length > 1 && (open ? " ▾" : " ▸")}{day.noTicket && <span className="fu-badge">ไม่มีตั๋ว{day.carsSeen ? " · เจอรถ" : ""}</span>}</td>
+                      <td>{shortDate(day.date)}{customer.days.length > 1 && (open ? " ▾" : " ▸")}{day.oldLogic && <OldLogicTag />}{day.noTicket && <span className="fu-badge">ไม่มีตั๋ว{day.carsSeen ? " · เจอรถ" : ""}</span>}</td>
                       <td>{day.booked}</td>
-                      <td>{day.paid}</td>
-                      <td className={day.late > 0 ? "fu-warn" : ""}>{day.late}</td>
+                      <td>{day.oldLogic ? "–" : day.paid}</td>
+                      <td className={day.late > 0 ? "fu-warn" : ""}>{day.oldLogic ? "–" : day.late}</td>
                       <td><strong>{day.paid + day.late}</strong></td>
                       <td className={day.short > 0 ? "fu-bad" : ""}>{day.short}</td>
                     </tr>
@@ -120,8 +126,8 @@ export function CustomerPanel({ customers, tickets, from, to, startDate, missing
   const carried = hasTickets && from >= startDate && missingDays.length === 0 ? t.paid + t.late - usedOnBooking : 0;
   return (
     <div className="card">
-      <h2 className="fu-title">ลูกค้า {periodLabel(from, to)}</h2>
-      <RuleNotes from={from} startDate={startDate} missingDays={missingDays} />
+      <h2 className="fu-title">ลูกค้า {periodLabel(from, to)}{oldLogicDays.length > 0 && <OldLogicTag />}</h2>
+      <RuleNotes from={from} startDate={startDate} missingDays={missingDays} recordedDays={recordedDays} />
       {customers.customers.length === 0 ? <p className="fu-empty">ไม่มีข้อมูลลูกค้าในช่วงนี้</p> : (
         <>
           <div className="fu-lead">

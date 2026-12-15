@@ -150,7 +150,7 @@ export default function FollowUpPage() {
         {tab !== "usage" && loading && <div className="card"><p className="subtitle">กำลังโหลดข้อมูล...</p></div>}
 
         {!loading && data && tab === "customers" && (
-          <CustomerPanel customers={data.customers} tickets={data.tickets} from={data.range.from} to={data.range.to} startDate={data.startDate} missingDays={data.missingDays} openCustomer={openCustomer} setOpenCustomer={setOpenCustomer} />
+          <CustomerPanel customers={data.customers} tickets={data.tickets} from={data.range.from} to={data.range.to} startDate={data.startDate} missingDays={data.missingDays} recordedDays={data.recordedDays} oldLogicDays={data.oldLogicDays} openCustomer={openCustomer} setOpenCustomer={setOpenCustomer} />
         )}
 
         {!loading && data && tab === "staff" && (

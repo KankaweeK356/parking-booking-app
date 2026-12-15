@@ -1,8 +1,8 @@
 import { requireRole, ROLE } from "../../../lib/auth";
-import { getCustomerDayArchive, getCustomerSummaryData, getFieldInspectionLogs, getRoundDaysData, getTicketDayArchive, getTicketDayRows } from "../../../lib/sheets";
+import { clearReportReads, getCustomerDayArchive, getCustomerSummaryData, getReportSources, getRoundDaysData, getTicketDayArchive, getTicketDayRows } from "../../../lib/sheets";
 import { attachTickets } from "../../../lib/ticket-report";
-import { buildCustomerDays, buildInspectionCoverage, legacyCustomerDays, summarizeCustomers } from "../../../lib/customer-days";
-import { getCurrentOperationalDateIso, ROUND_PAYMENT_START_DATE } from "../../../lib/operational-day";
+import { buildCustomerDays, buildInspectionCoverage, legacyCustomerDays, recordedCustomerDays, summarizeCustomers } from "../../../lib/customer-days";
+import { addDaysToIso, getCurrentOperationalDateIso, ROUND_PAYMENT_START_DATE } from "../../../lib/operational-day";
 import { buildStaffFollowUp, normalizeFollowUpRange } from "../../../lib/follow-up";
 
 // แคชในหน่วยความจำสั้น ๆ กันการกดซ้ำอ่านชีตหนักทุกครั้ง (วันที่ปิดแล้วข้อมูลไม่เปลี่ยนบ่อย)
@@ -33,24 +33,35 @@ export default async function handler(req, res) {
   }
 
   try {
+    if (req.query.force === "true") clearReportReads();
     const hasOldDays = range.from < ROUND_PAYMENT_START_DATE;
-    const [summary, inspectionLogs, roundData, archive] = await Promise.all([
-      hasOldDays ? getCustomerSummaryData({ mode: "range", startDate: range.from, endDate: range.to }) : Promise.resolve({ dailyBreakdown: [] }),
-      getFieldInspectionLogs(),
+    const [{ inspectionLogs }, roundData, archive] = await Promise.all([
+      getReportSources(),
       getRoundDaysData({ from: range.from, to: range.to }),
       getCustomerDayArchive({ from: range.from, to: range.to }),
     ]);
 
     // แต่ละวันใช้กติกาที่มีผลในวันนั้น: ก่อนวันเริ่ม = ตัวเลขที่บันทึกไว้, หลังวันเริ่ม = คำนวณรายรอบ (หรือผลที่เก็บไว้ ถ้าตั๋ว MIS ไม่ครอบคลุมแล้ว)
-    const oldRows = legacyCustomerDays((summary.dailyBreakdown || []).filter((row) => row.date < ROUND_PAYMENT_START_DATE));
     const liveDates = new Set(roundData.days.map((day) => day.date));
     const liveRows = roundData.days.flatMap((day) => buildCustomerDays(day));
     const archivedRows = archive.filter((row) => row.date >= ROUND_PAYMENT_START_DATE && !liveDates.has(row.date));
     const archivedDates = new Set(archivedRows.map((row) => row.date));
+    const uncovered = roundData.skippedDays.filter((date) => !archivedDates.has(date));
+
+    // วันที่ไม่มีทั้งตั๋วสดและผลที่เก็บไว้ ใช้ยอดที่บันทึกใน Customer_Summary ตาม logic เก่า (ต้องอ่านถึงวันถัดจากช่วงที่เลือก)
+    const summary = hasOldDays || uncovered.length > 0
+      ? await getCustomerSummaryData({ mode: "range", startDate: range.from, endDate: addDaysToIso(range.to, 1) })
+      : { dailyBreakdown: [] };
+    const oldRows = legacyCustomerDays((summary.dailyBreakdown || []).filter((row) => row.date < ROUND_PAYMENT_START_DATE && row.date <= range.to));
+    const recorded = recordedCustomerDays(summary.dailyBreakdown || [], uncovered);
 
     // ยอดตั๋วของแต่ละวัน (ตั๋วเกิน / คนไม่จอง) ให้ตรงกับแท็บการใช้ลาน
     const [liveTickets, ticketArchive] = await Promise.all([getTicketDayRows(roundData), getTicketDayArchive({ from: range.from, to: range.to })]);
-    const tickets = attachTickets([...liveRows, ...archivedRows], [...liveTickets, ...ticketArchive.filter((row) => !liveDates.has(row.date))]);
+    const tickets = attachTickets(
+      [...liveRows, ...archivedRows, ...recorded.rows],
+      [...liveTickets, ...ticketArchive.filter((row) => !liveDates.has(row.date)), ...recorded.ticketRows],
+    );
+    const oldLogicDays = Array.from(new Set([...oldRows.map((row) => row.date), ...recorded.dates])).sort();
 
     const staff = buildStaffFollowUp(inspectionLogs, { from: range.from, to: range.to });
     staff.coverage = buildInspectionCoverage(roundData.needs, inspectionLogs);
@@ -60,7 +71,9 @@ export default async function handler(req, res) {
       range: { from: range.from, to: range.to },
       maxDate: range.maxDate,
       startDate: ROUND_PAYMENT_START_DATE,
-      missingDays: roundData.skippedDays.filter((date) => !archivedDates.has(date)),
+      missingDays: uncovered.filter((date) => !recorded.dates.includes(date)),
+      recordedDays: recorded.dates,
+      oldLogicDays,
       ticketsStale: roundData.ticketsStale,
       customers: summarizeCustomers([...oldRows, ...tickets.rows]),
       tickets: { total: tickets.tickets, unbooked: tickets.unbooked },

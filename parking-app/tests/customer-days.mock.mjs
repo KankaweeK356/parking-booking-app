@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { buildCustomerArchiveRows, buildCustomerDays, buildInspectionCoverage, legacyCustomerDays, parseCustomerArchiveRows, summarizeCustomers } from "../lib/customer-days.js";
+import { buildCustomerArchiveRows, buildCustomerDays, buildInspectionCoverage, legacyCustomerDays, parseCustomerArchiveRows, recordedCustomerDays, summarizeCustomers } from "../lib/customer-days.js";
+import { attachTickets } from "../lib/ticket-report.js";
 import { computeRoundPayments, roundStartMs } from "../lib/round-payment.js";
 
 let passed = 0;
@@ -44,6 +45,29 @@ test("วันก่อนเริ่มกติกาใหม่ใช้�
   const [a, b] = legacyCustomerDays([{ date: "2026-12-01", docId: "D1", customerName: "ก", booked: 6, paid: 8 }, { date: "2026-12-01", docId: "D2", customerName: "ข", booked: 6, paid: 0 }]);
   assert.deepEqual([a.paid, a.late, a.short, a.noTicket], [8, 0, 0, false]);
   assert.deepEqual([b.short, b.noTicket, b.carsSeen], [6, true, false]);
+  assert.deepEqual([a.oldLogic, b.oldLogic], [true, true]);
+});
+
+const saved = (date, docId, booked, paid, urgent = 0) => ({ date, docId, customerName: `ชื่อ ${docId}`, booked, paid, urgent });
+
+test("วันที่คำนวณรายรอบไม่ได้: จอง = ยอดบันทึกของวันนั้น · ตั๋ว = ยอดบันทึกของวันถัดไป · ติดป้าย logic เก่า", () => {
+  const result = recordedCustomerDays([
+    saved("2026-12-10", "D1", 4, 9), // จ่ายของวันเดียวกันคือตั๋วของเมื่อวาน ไม่ใช้
+    saved("2026-12-10", "D2", 3, 0),
+    saved("2026-12-10", "D9", 0, 1),
+    saved("2026-12-11", "D1", 4, 5, 1),
+    saved("2026-12-11", "D3", 2, 2),
+  ], ["2026-12-10"]);
+  assert.deepEqual(result.dates, ["2026-12-10"]);
+  assert.deepEqual(result.rows.map((r) => [r.docId, r.booked, r.paid, r.late, r.short, r.noTicket, r.oldLogic]), [["D1", 4, 4, 0, 0, false, true], ["D2", 3, 0, 0, 3, true, true]]);
+  const attached = attachTickets(result.rows, result.ticketRows);
+  assert.deepEqual(attached.rows.map((r) => [r.tickets, r.excess]), [[6, 2], [0, 0]]);
+  assert.deepEqual([attached.tickets, attached.unbooked], [8, { people: 1, tickets: 2 }]);
+});
+
+test("ยังไม่มียอดบันทึกของวันถัดไป = ยังแสดงวันนั้นไม่ได้", () => {
+  const result = recordedCustomerDays([saved("2026-12-10", "D1", 4, 4)], ["2026-12-10"]);
+  assert.deepEqual([result.dates, result.rows, result.ticketRows], [[], [], []]);
 });
 
 test("สรุปรายลูกค้า: จำนวนคน วันไม่มีตั๋ว วันไม่ครบ และลำดับที่ต้องตาม", () => {

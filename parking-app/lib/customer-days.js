@@ -2,7 +2,7 @@
 //  จอง = จ่ายก่อนรอบ + จ่ายช้า + ยังขาด
 //  จ่ายช้า = ตั๋วที่ซื้อระหว่างรอบและถูกใช้ครอบช่องที่จอดเกินสิทธิ์ (ผลตรวจ ใช้ > จ่าย)
 //  ตั๋วที่ซื้อระหว่างรอบแต่ไม่ถูกใช้ ยกไปเป็น "จ่ายก่อนรอบ" ของรอบถัดไป จึงไม่นับเป็นจ่ายช้า
-import { OPERATIONAL_TIME_BLOCKS } from "./operational-day.js";
+import { addDaysToIso, OPERATIONAL_TIME_BLOCKS } from "./operational-day.js";
 
 export const CUSTOMER_DAY_HEADERS = ["Operational_Date", "DocId", "Customer", "Booked", "Paid_Before", "Paid_Late", "Short", "No_Ticket", "Cars_Seen", "Recorded_At", "Slots"];
 
@@ -46,8 +46,40 @@ export function legacyCustomerDays(dailyRows = []) {
   return dailyRows.map((item) => {
     const booked = Number(item.booked) || 0;
     const paid = Number(item.paid) || 0;
-    return { date: item.date, docId: item.docId || "", customer: item.customerName || "", booked, paid, late: 0, short: Math.max(0, booked - paid), noTicket: booked > 0 && paid === 0, carsSeen: false };
+    return { date: item.date, docId: item.docId || "", customer: item.customerName || "", booked, paid, late: 0, short: Math.max(0, booked - paid), noTicket: booked > 0 && paid === 0, carsSeen: false, oldLogic: true };
   });
+}
+
+// วันที่คำนวณรายรอบไม่ได้แล้ว (ตั๋ว MIS ย้อนไม่ถึง และไม่ได้เก็บไว้) ใช้ยอดที่ระบบเดิมบันทึกใน Customer_Summary
+//  จอง = แถวของวันนั้น · ตั๋วของวันนั้น = แถวของวันถัดไป (ระบบเดิมนับตั๋วของเมื่อวาน) · ไม่มีเวลาตั๋ว จึงไม่แยกก่อนรอบ/จ่ายช้า
+//  คืนแถวลูกค้าคู่กับแถวตั๋ว เพื่อส่งเข้า attachTickets แบบเดียวกับวันที่คำนวณได้
+export function recordedCustomerDays(summaryRows = [], dates = []) {
+  const rows = [];
+  const ticketRows = [];
+  const covered = [];
+  const ticketsOf = (item) => (Number(item?.paid) || 0) + (Number(item?.urgent) || 0);
+  dates.forEach((date) => {
+    const booked = summaryRows.filter((item) => item.date === date);
+    const next = summaryRows.filter((item) => item.date === addDaysToIso(date, 1));
+    if (booked.length === 0 || next.length === 0) return;
+    covered.push(date);
+    const nextByCustomer = new Map(next.map((item) => [keyOf(item), item]));
+    const baseOf = (item) => ({ date, docId: item.docId || "", customer: item.customerName || "" });
+    booked.filter((item) => Number(item.booked) > 0).forEach((item) => {
+      const tickets = ticketsOf(nextByCustomer.get(keyOf(item)));
+      nextByCustomer.delete(keyOf(item));
+      const need = Number(item.booked);
+      const paid = Math.min(tickets, need);
+      rows.push({ ...baseOf(item), booked: need, paid, late: 0, short: need - paid, noTicket: tickets === 0, carsSeen: false, oldLogic: true });
+      ticketRows.push({ ...baseOf(item), tickets, slots: [{ extra: tickets - paid }], walkins: [] });
+    });
+    // เหลือคือคนที่วันนั้นไม่ได้จองแต่มีตั๋ว
+    nextByCustomer.forEach((item) => {
+      const tickets = ticketsOf(item);
+      if (tickets > 0) ticketRows.push({ ...baseOf(item), tickets, slots: [], walkins: Array(tickets).fill({}) });
+    });
+  });
+  return { rows, ticketRows, dates: covered };
 }
 
 const percentOf = (value, base) => (value !== null && base > 0 ? Math.round((value / base) * 100) : null);

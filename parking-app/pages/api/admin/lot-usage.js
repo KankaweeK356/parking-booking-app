@@ -1,5 +1,5 @@
 import { requireRole, ROLE } from "../../../lib/auth";
-import { getLotUsageArchive, getRoundDaysData, getTicketDayArchive, getTicketDayRows } from "../../../lib/sheets";
+import { clearReportReads, getLotUsageArchive, getRoundDaysData, getTicketDayArchive, getTicketDayRows } from "../../../lib/sheets";
 import { addDaysToIso, getCurrentOperationalDateIso } from "../../../lib/operational-day";
 import { summarizeTicketReport } from "../../../lib/ticket-report";
 import { normalizeFollowUpRange } from "../../../lib/follow-up";
@@ -46,6 +46,7 @@ export default async function handler(req, res) {
   if (hit && hit.expiresAt > Date.now() && req.query.force !== "true") return res.status(200).json(hit.payload);
 
   try {
+    if (req.query.force === "true") clearReportReads();
     const live = await getRoundDaysData({ from: range.from, to: range.to });
     // วันที่ตั๋ว MIS ไม่ครอบคลุมแล้ว ใช้ผลที่ cron เก็บไว้ในชีต (ไม่มีรายลูกค้า) ถ้ามี
     const archive = await getLotUsageArchive({ from: range.from, to: range.to });
