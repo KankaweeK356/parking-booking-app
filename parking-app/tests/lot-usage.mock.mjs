@@ -87,4 +87,18 @@ test("ไม่มีข้อมูลเลย = summary เป็น null ไ
   assert.equal(result.coverage.withData, 0);
 });
 
+test("รายลูกค้า: ใช้ usedFromTickets ไม่นับตั๋วที่คืนไปแล้วซ้ำ", () => {
+  const days = [{
+    date: "2026-12-10",
+    groups: [
+      group({ startTime: "07:00", contracted: 1, paid: 1, actualUsed: 0, usedFromTickets: 0 }),
+      group({ startTime: "15:00", contracted: 1, paid: 1, actualUsed: 1, usedFromTickets: 1 }),
+    ],
+    extras: [],
+    inspectedKeys: ["A::07:00", "A::15:00"],
+  }];
+  const customer = buildLotUsage({ days, slotCountByLot }).lots[0].customers[0];
+  assert.deepEqual([customer.booked, customer.paid, customer.used], [2, 1, 1]);
+});
+
 console.log(`\n${passed} tests passed`);

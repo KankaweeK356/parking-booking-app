@@ -71,7 +71,7 @@ test("ตั๋วเมื่อวานคลุมรอบ 07 และต�
   });
   const [row] = rows;
   assert.deepEqual(row.slots, [
-    { startTime: "07:00", lot: A, booked: 1, paid: 0, extra: 0, coveredByPrev: true },
+    { startTime: "07:00", lot: A, booked: 1, paid: 0, extra: 0, prevCovered: 1 },
     { startTime: "15:00", lot: A, booked: 1, paid: 1, extra: 0 },
   ]);
   assert.equal(row.tickets, 1);
@@ -179,6 +179,38 @@ test("คนไม่จองที่คนตรวจกดพบรถ ต�
   });
   assert.deepEqual(withoutExtra[0].slots, []);
   assert.deepEqual(withoutExtra[0].walkins, [{ startTime: "07:00", time: "08:05" }]);
+});
+
+test("ข้อ 13: ลูกค้าที่เมื่อวานไม่มีการจอง (ไม่มี carryIn) ตั๋ว 04:00 คลุมรอบ 07 และตั๋ว 10:00 ลงรอบ 15", () => {
+  const rows = buildTicketDays({
+    date: DATE,
+    customers: [customer("1", [slot("07:00", A, 1, 1), slot("15:00", A, 1, 1)])],
+    tickets: [ticket("1", "04:00", 1), ticket("1", "10:00", 1)],
+    carryInByDoc: new Map(), // เมื่อวานไม่มีการจอง จึงไม่มี key "1"
+  });
+  const [row] = rows;
+  assert.equal(row.tickets, 1); // นับเฉพาะตั๋ว 06:00–05:59 (10:00)
+  assert.deepEqual(row.slots, [
+    { startTime: "07:00", lot: A, booked: 1, paid: 0, extra: 0, prevCovered: 1 },
+    { startTime: "15:00", lot: A, booked: 1, paid: 1, extra: 0 },
+  ]);
+});
+
+test("prevCovered: ถ้าลาน+รอบมีทั้งคนใช้ตั๋วเมื่อวานและคนไม่จ่ายจริง ห้ามขึ้น prevCovered ทับทั้งช่อง", () => {
+  const rows = buildTicketDays({
+    date: DATE,
+    customers: [
+      customer("1", [slot("07:00", A, 1, 1)]),
+      customer("2", [slot("07:00", A, 1, 0)]), // ไม่ได้จ่ายจริง
+    ],
+    tickets: [],
+    carryInByDoc: new Map([["1", 1]]),
+  });
+  const report = summarizeTicketReport(rows, { slotCountByLot, dates: [DATE] });
+  const round07 = report.lots[0].rounds[0];
+  assert.equal(round07.booked, 2);
+  assert.equal(round07.paid, 0);
+  assert.equal(Boolean(round07.prevCovered), false);
 });
 
 console.log(`\n${passed} tests passed`);

@@ -56,6 +56,7 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
   const [statusFilter, setStatusFilter] = useState("all");
 
   useEffect(() => { setStatusFilter("all"); setNotice(""); setPickerLot(selectedLot); }, [selectedLot, startTime]);
+  useEffect(() => { setResolvedUnbooked(new Set()); }, [roundPayment.unbooked]);
 
   const rows = useMemo(
     () => buildFieldRows({ groups: roundPayment.groups, inspections: roundPayment.inspections, lot: selectedLot, startTime }),
@@ -122,7 +123,7 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
         });
       }
       await postJson("/api/inspection-extra", { action: "add", customer: picker.customer || picker.docId, lot: targetLot, slot: pickedSlot });
-      if (picker.isUnbooked) {
+      if (picker.isUnbooked && (Number(picker.tickets) || 0) <= 1) {
         setResolvedUnbooked((prev) => new Set(prev).add(picker.key));
       }
       setNotice(`✓ เพิ่มช่องจอดให้ ${formatFieldCustomerName(picker.customer || picker.docId)} แล้ว`);

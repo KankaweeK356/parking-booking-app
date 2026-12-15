@@ -5,12 +5,16 @@ import {
   canAddExtra,
   cancellableExtras,
   carryTagText,
+  extractUnbookedForRound,
   freeSlotsForLot,
   groupForSlot,
   inspectionResult,
   inspectionTag,
   splitRowsForTab,
 } from "../lib/field-round-view.js";
+import { computeRoundPayments, roundStartMs } from "../lib/round-payment.js";
+import { buildCustomerDays } from "../lib/customer-days.js";
+import { buildTicketDays } from "../lib/ticket-report.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -163,6 +167,30 @@ test("buildUnbookedRows เรียงตามเวลาตีและต�
     { key: "U2", docId: "U2", customer: "นายข", tickets: 2, tag: "ไม่ได้จอง", timesText: "09:15, 09:40" },
   ]);
   assert.deepEqual(buildUnbookedRows([]), []);
+});
+
+test("คนไม่จองที่มีตั๋ว 2 ใบ: กดพบรถคันแรกแล้วแถวยังอยู่เหลือ 1 ใบ กดคันที่สองถึงหาย", () => {
+  const date = "2026-12-14";
+  const nowMs = roundStartMs(date, "07:00") + 2 * 3600 * 1000;
+  const tickets = [
+    { docId: "U1", ms: roundStartMs(date, "07:00") + 65 * 60000, quantity: 1 }, // 08:05
+    { docId: "U1", ms: roundStartMs(date, "07:00") + 70 * 60000, quantity: 1 }, // 08:10
+  ];
+  const names = new Map([["U1", "นายยู"]]);
+
+  const runFor = (urgentExtras) => {
+    const rp = computeRoundPayments({ operationalDate: date, nowMs, bookings: [], tickets, urgentExtras });
+    const customerDays = buildCustomerDays({ date, groups: rp.groups });
+    const ticketDays = buildTicketDays({ date, customers: customerDays, tickets, names });
+    return extractUnbookedForRound({ ticketDays, customerDays, currentRoundTime: "07:00" });
+  };
+
+  assert.deepEqual(runFor([]), [{ docId: "U1", customer: "นายยู", tickets: 2, times: ["08:05", "08:10"] }]);
+  assert.deepEqual(runFor([{ docId: "U1", customer: "นายยู", lot: "L5", startTime: "07:00" }]), [{ docId: "U1", customer: "นายยู", tickets: 1, times: ["08:10"] }]);
+  assert.deepEqual(runFor([
+    { docId: "U1", customer: "นายยู", lot: "L5", startTime: "07:00" },
+    { docId: "U1", customer: "นายยู", lot: "L5", startTime: "07:00" },
+  ]), []);
 });
 
 console.log(`\n${passed} tests passed`);

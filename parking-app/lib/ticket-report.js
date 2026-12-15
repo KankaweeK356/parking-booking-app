@@ -38,15 +38,26 @@ function toMap(value) {
 
 function ticketsByDoc(tickets, date) {
   const byDoc = new Map();
+  const preByDoc = new Map();
+  const round0StartMs = roundStartMs(date, ROUNDS[0]);
+  const preStartMs = round0StartMs - 4 * HOUR_MS; // 03:00 ของวันนั้น
+  const dayStartMs = round0StartMs - HOUR_MS;     // 06:00 ของวันนั้น
   [...tickets].sort((a, b) => a.ms - b.ms).forEach((ticket) => {
-    const startTime = ticket.docId ? ticketPlace(ticket.ms, date) : null;
+    if (!ticket.docId || !Number.isFinite(ticket.ms)) return;
+    const quantity = Number(ticket.quantity) || 0;
+    if (quantity <= 0) return;
+    if (ticket.ms >= preStartMs && ticket.ms < dayStartMs) {
+      preByDoc.set(ticket.docId, (preByDoc.get(ticket.docId) || 0) + quantity);
+      return;
+    }
+    const startTime = ticketPlace(ticket.ms, date);
     if (!startTime) return;
     if (!byDoc.has(ticket.docId)) byDoc.set(ticket.docId, []);
-    for (let i = 0; i < (Number(ticket.quantity) || 0); i += 1) {
+    for (let i = 0; i < quantity; i += 1) {
       byDoc.get(ticket.docId).push({ ms: ticket.ms, startTime, time: bangkokTime(ticket.ms) });
     }
   });
-  return byDoc;
+  return { byDoc, preByDoc };
 }
 
 function roundsFromSlots(slots = []) {
@@ -65,7 +76,7 @@ function roundsFromSlots(slots = []) {
  * @param {Map|object} [carryInByDoc] สิทธิ์ตั๋วที่ยกมาจากวันก่อน (ก่อน 07:00 ของวันนั้น)
  */
 export function buildTicketDays({ date, customers = [], tickets = [], names = new Map(), carryInByDoc }) {
-  const byDoc = ticketsByDoc(tickets, date);
+  const { byDoc, preByDoc } = ticketsByDoc(tickets, date);
   const carryIn = toMap(carryInByDoc);
   const round0StartMs = roundStartMs(date, ROUNDS[0]);
   const dayStartMs = round0StartMs - HOUR_MS;
@@ -76,15 +87,17 @@ export function buildTicketDays({ date, customers = [], tickets = [], names = ne
     byDoc.delete(docId);
 
     const customerKey = customer.docId || customer.customer || docId;
-    const carry = carryInByDoc ? Math.max(0, Number(carryIn.get(customerKey) ?? carryIn.get(docId) ?? 0)) : 0;
+    const hasCarry = Boolean(carryInByDoc) && (carryIn.has(customerKey) || carryIn.has(docId));
     const earlyToday = mine.filter((item) => item.ms < round0StartMs).length;
-    const priorCount = Math.max(0, carry - earlyToday);
+    const priorCount = hasCarry
+      ? Math.max(0, Math.max(0, Number(carryIn.has(customerKey) ? carryIn.get(customerKey) : carryIn.get(docId)) || 0) - earlyToday)
+      : (preByDoc.get(docId) || 0);
     const priorTickets = Array.from({ length: priorCount }, () => ({ ms: dayStartMs - 1 }));
 
     const rounds = Array.isArray(customer.rounds) && customer.rounds.length > 0 ? customer.rounds : roundsFromSlots(customer.slots);
     const assigned = assignTickets({ date, tickets: [...priorTickets, ...mine], rounds });
 
-    const priorCoveredKeys = new Set();
+    const priorCoveredCounts = new Map();
     if (priorCount > 0) {
       let left = priorCount;
       [...rounds]
@@ -94,8 +107,10 @@ export function buildTicketDays({ date, customers = [], tickets = [], names = ne
           (r.lots || []).forEach((lotEntry) => {
             const units = Math.max(0, Number(lotEntry.units) || 0);
             if (left > 0 && units > 0) {
-              priorCoveredKeys.add(`${r.startTime}::${lotEntry.lot || ""}`);
-              left -= Math.min(left, units);
+              const used = Math.min(left, units);
+              const k = `${r.startTime}::${lotEntry.lot || ""}`;
+              priorCoveredCounts.set(k, (priorCoveredCounts.get(k) || 0) + used);
+              left -= used;
             }
           });
         });
@@ -110,7 +125,8 @@ export function buildTicketDays({ date, customers = [], tickets = [], names = ne
         paid: 0,
         extra: 0,
       };
-      if (priorCoveredKeys.has(`${slot.startTime}::${slot.lot}`)) entry.coveredByPrev = true;
+      const prevCount = Math.min(slot.booked || 0, priorCoveredCounts.get(`${slot.startTime}::${slot.lot}`) || 0);
+      if (prevCount > 0) entry.prevCovered = prevCount;
       return entry;
     });
     const walkins = [];
@@ -143,7 +159,7 @@ export function buildTicketDays({ date, customers = [], tickets = [], names = ne
 
 export function summarizeTicketReport(rows = [], { slotCountByLot = {}, dates = [] } = {}) {
   const days = dates.length;
-  const emptyRounds = () => ROUNDS.map((startTime) => ({ startTime, booked: 0, paid: 0 }));
+  const emptyRounds = () => ROUNDS.map((startTime) => ({ startTime, booked: 0, paid: 0, _prevCoveredCount: 0 }));
   const lots = new Map();
   const lotEntry = (name, slots = 0) => {
     const lot = displayLotName(name);
@@ -166,7 +182,7 @@ export function summarizeTicketReport(rows = [], { slotCountByLot = {}, dates = 
       const round = lot.rounds[ROUNDS.indexOf(slot.startTime)];
       const paid = slot.paid + slot.extra;
       [lot, round].forEach((target) => { target.booked += slot.booked; target.paid += paid; });
-      if (slot.coveredByPrev) round.prevCovered = true;
+      if (slot.prevCovered > 0) round._prevCoveredCount += slot.prevCovered;
       excess += slot.extra;
       bookedPaid += paid;
     });
@@ -182,10 +198,14 @@ export function summarizeTicketReport(rows = [], { slotCountByLot = {}, dates = 
     });
   });
 
-  const lotList = Array.from(lots.values()).map(({ optional, ...lot }) => {
+  const lotList = Array.from(lots.values()).map(({ optional, rounds, ...lot }) => {
     const counted = !optional || lot.booked > 0;
     const capacity = counted ? lot.slots * ROUNDS.length * days : 0;
-    return { ...lot, counted, capacity, paidOfBookedPct: percent(lot.paid, lot.booked), bookedPct: percent(lot.booked, capacity), paidPct: percent(lot.paid, capacity) };
+    const cleanRounds = rounds.map(({ _prevCoveredCount, ...round }) => ({
+      ...round,
+      ...(round.booked > 0 && round.paid === 0 && _prevCoveredCount >= round.booked ? { prevCovered: true } : {}),
+    }));
+    return { ...lot, rounds: cleanRounds, counted, capacity, paidOfBookedPct: percent(lot.paid, lot.booked), bookedPct: percent(lot.booked, capacity), paidPct: percent(lot.paid, capacity) };
   });
   const rounds = ROUNDS.map((startTime, index) => {
     const booked = sumOf(lotList, (lot) => lot.rounds[index].booked);

@@ -60,9 +60,41 @@
 
 ## ผลการตรวจสอบที่รันแล้ว
 
-- **Unit / Mock Tests:** รันครบทุกไฟล์ใน `parking-app/tests/*` (14 ไฟล์) — **PASS ทั้งหมด (exit 0)**
+- **Unit / Mock Tests:** รันครบทุกไฟล์ใน `parking-app/tests/` (**12 ไฟล์ `.mjs`** + **2 ไฟล์ `.cjs`** รวม 14 ไฟล์) — **PASS ทั้งหมด (exit 0)**
 - **Production Build:** รัน `npm run build` ใน `parking-app/` (Next.js 14.2.35) — **PASS (exit 0, 18/18 pages)**
 - **Schema Check:** ไม่ได้เปลี่ยนหัวคอลัมน์หรือรูปแบบแถวของ `Customer_Round_Daily`, `Ticket_Day_Daily`, `Lot_Usage_Daily`
+
+---
+
+## การแก้บั๊กจากการรีวิว (รอบหลัง commit `c920ae7`)
+
+1. **บั๊ก 1 (สำคัญ) — คืนตั๋วแล้วไม่นับจ่ายซ้ำในหน้าติดตามลูกค้าและหน้าการใช้ลาน**
+   - แก้ `parking-app/lib/customer-days.js`: ใช้ `usedFromTickets` (ถ้ามี) แทน `group.paid` ในการสะสม `row.paid` และ `slots[].paid`; คำนวณ `late` ของรอบจาก `Math.min(coveredExtra, onSiteExtra)` เมื่อมี `coveredExtra` เพื่อให้ตั๋วที่คืนจากลานหนึ่งไปช่วยอีกลานในรอบเดียวกันไม่ขึ้นขาดเกินจริง และอัปเดตเงื่อนไข `noTicket` ให้เช็ก `row.late === 0` ด้วย
+   - แก้ `parking-app/lib/lot-usage.js`: ใช้ `usedFromTickets` (ถ้ามี) แทน `group.paid` ใน `entry.paid`
+   - เทสต์ที่เพิ่ม: `customer-days.mock.mjs` (16/16 ผ่าน), `lot-usage.mock.mjs` (9/9 ผ่าน)
+
+2. **บั๊ก 2 (สำคัญ) — ข้อ 13 สำหรับลูกค้าที่เมื่อวานไม่มีการจอง (ไม่มี `carryIn`)**
+   - แก้ `parking-app/lib/ticket-report.js`: เก็บจำนวนตั๋วช่วง `03:00–06:00` ของวันนั้นแยกต่อ `docId` (`preByDoc`) และเมื่อลูกค้าไม่มี key ใน `carryInByDoc` ให้นำตั๋วช่วงนั้นมาเป็น `priorTickets` แบบเดียวกับ `round-payment.js` โดยยอดตั๋วประจำวันยังคงนับเฉพาะ `06:00–05:59` (invariant เดิมผ่าน)
+   - เทสต์ที่เพิ่ม: `ticket-report.mock.mjs` (เคสตั๋ว 04:00 + 10:00 ไม่มี `carryIn` → 04:00 คลุมรอบ 07, 10:00 ลงรอบ 15)
+
+3. **บั๊ก 3 (กลาง) — คนไม่จองที่มีตั๋วมากกว่า 1 ใบ กดพบรถได้มากกว่า 1 คัน**
+   - เพิ่มฟังก์ชันล้วน `extractUnbookedForRound` ใน `parking-app/lib/field-round-view.js` และเรียกใช้ใน `parking-app/lib/sheets.js` แทนการกรองทิ้งด้วย `urgentInCurrentRound` — แถว `ไม่ได้จอง` จะยังอยู่ตราบใดที่ยังมี `walkins` เหลือในรอบปัจจุบัน พร้อมแสดงจำนวนตั๋วที่เหลือ
+   - แก้ `parking-app/components/FieldRoundInspection.js`: ซ่อนแถวแบบ optimistic เฉพาะเมื่อ `tickets <= 1` และรีเซ็ต `resolvedUnbooked` เมื่อ `roundPayment.unbooked` อัปเดต
+   - เทสต์ที่เพิ่ม: `field-round-view.mock.mjs` (17/17 ผ่าน — ทดสอบ 2 ใบ + 0/1/2 urgent extras)
+
+4. **บั๊ก 4 (กลาง) — ข้อความ `"ใช้ตั๋วเมื่อวาน"` ไม่ทับช่องที่มีคนไม่จ่ายจริง + แนวทางข้อมูลเก็บถาวร**
+   - แก้ `parking-app/lib/ticket-report.js`: นับจำนวนช่องที่ถูกคลุมด้วยตั๋วเมื่อวานจริงต่อช่อง (`prevCovered` count) และตั้ง `round.prevCovered = true` เฉพาะเมื่อ `round.booked > 0 && round.paid === 0 && _prevCoveredCount >= round.booked` (ทุกช่องจองในลาน+รอบนั้นถูกคลุมด้วยตั๋วเมื่อวานทั้งหมด) ถ้ามีคนไม่จ่ายจริงปนอยู่จะแสดงเลขตามจริง (`booked / 0`)
+   - **การตัดสินใจเรื่องข้อมูลเก็บถาวร (`Ticket_Day_Daily`):** คงรูปแบบแถว/คอลัมน์ของชีต `Ticket_Day_Daily` เดิมไว้ตามข้อกำหนด (ไม่เพิ่มคอลัมน์หรือเปลี่ยน schema) ดังนั้นข้อมูลที่อ่านกลับจาก archive จะไม่มีธง `prevCovered` และจะ fallback แสดงเลขตามจริง (`booked / 0`) อย่างปลอดภัยโดยไม่เดา (หากเจ้าของต้องการให้ข้อความ `"ใช้ตั๋วเมื่อวาน"` คงอยู่หลัง archive ด้วย จะต้องอนุมัติการเพิ่มฟิลด์เสริมใน JSON `Detail` ในรอบถัดไป)
+   - เทสต์ที่เพิ่ม: `ticket-report.mock.mjs` (15/15 ผ่าน)
+
+5. **บั๊ก 5 (เล็ก) — แก้จำนวนไฟล์เทสต์ในรายงานนี้ให้ตรงจริง** (12 ไฟล์ `.mjs` + 2 ไฟล์ `.cjs`)
+
+### รายการที่ยังเว้นไว้ (รอเจ้าของตัดสินใจ)
+- ป้าย "ตั๋วเกิน" บนหน้าคนตรวจสำหรับลูกค้าที่ซื้อตั๋วล่วงหน้าไว้ใช้พรุ่งนี้
+- ตัวเลขตารางจอง/จ่ายจริงที่เปลี่ยนมากจากกติกาใหม่
+- กลไกล็อกตัวเลขด้วยข้อมูลที่เก็บถาวร (การสั่งเก็บใหม่ / กรณีวันที่มีเก็บแค่บางชีต)
+
+---
 
 ## รายการที่ยังต้องตรวจบนเครื่องที่มี `.env.local` (ต่อ Google Sheets จริง)
 

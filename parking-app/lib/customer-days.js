@@ -21,14 +21,18 @@ export function buildCustomerDays({ date, groups = [] }) {
       byCustomer.set(key, { date, docId: group.docId || "", customer: group.customer || "", booked: 0, paid: 0, late: 0, tickets: 0, carsSeen: false, slots: [], _rounds: new Map() });
     }
     const row = byCustomer.get(key);
+    const usedFromTickets = group.usedFromTickets !== undefined ? Number(group.usedFromTickets) || 0 : group.paid || 0;
     row.booked += group.contracted || 0;
-    row.paid += group.paid || 0;
+    row.paid += usedFromTickets;
     if (group.hasOverride && group.actualUsed > 0) row.carsSeen = true;
     // ตั๋วระหว่างรอบและช่องเกินสิทธิ์เป็นยอดของ ลูกค้า+รอบ (ทุกลานรวมกัน) จึงนับครั้งเดียว
     const roundKey = `${key}::${group.startTime}`;
     if (!lateLeft.has(roundKey)) {
       const during = Number(group.ticketsDuringRound) || 0;
-      const late = Math.min(during, Number(group.onSiteExtra) || 0);
+      const onSiteExtra = Number(group.onSiteExtra) || 0;
+      const late = group.coveredExtra !== undefined
+        ? Math.min(Number(group.coveredExtra) || 0, onSiteExtra)
+        : Math.min(during, onSiteExtra);
       row.tickets += during;
       row.late += late;
       lateLeft.set(roundKey, late);
@@ -36,7 +40,7 @@ export function buildCustomerDays({ date, groups = [] }) {
     const late = Math.min(lateLeft.get(roundKey), Math.max(0, (group.actualUsed || 0) - (group.paid || 0)));
     lateLeft.set(roundKey, lateLeft.get(roundKey) - late);
     if ((group.contracted || 0) > 0) {
-      row.slots.push({ startTime: group.startTime, lot: group.lot, booked: group.contracted || 0, paid: group.paid || 0, late });
+      row.slots.push({ startTime: group.startTime, lot: group.lot, booked: group.contracted || 0, paid: usedFromTickets, late });
     }
 
     if (!roundMeta.has(roundKey)) {
@@ -58,7 +62,6 @@ export function buildCustomerDays({ date, groups = [] }) {
       meta.coveredExtra = Number(group.coveredExtra) || 0;
     }
     meta.lateAssigned += late;
-    const usedFromTickets = group.usedFromTickets !== undefined ? Number(group.usedFromTickets) || 0 : group.paid || 0;
     meta.lots.push({ lot: group.lot, units: usedFromTickets + late });
   });
   return Array.from(byCustomer.values()).map(({ tickets, _rounds, ...row }) => {
@@ -74,7 +77,7 @@ export function buildCustomerDays({ date, groups = [] }) {
       ...row,
       rounds,
       short: Math.max(0, row.booked - row.paid - row.late),
-      noTicket: row.booked > 0 && row.paid === 0 && tickets === 0,
+      noTicket: row.booked > 0 && row.paid === 0 && row.late === 0 && tickets === 0,
     };
   });
 }

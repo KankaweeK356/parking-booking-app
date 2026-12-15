@@ -76,6 +76,24 @@ export function buildUnbookedRows(unbooked = []) {
     }));
 }
 
+// คัดคนไม่ได้จองที่ยังมีตั๋วเหลือ (walkins) ในรอบปัจจุบัน — ถ้ายืนยันพบรถไปบางคันแล้วยังมีตั๋วเหลือ แถวยังคงอยู่ตามจำนวนที่เหลือ
+export function extractUnbookedForRound({ ticketDays = [], customerDays = [], currentRoundTime } = {}) {
+  if (!currentRoundTime) return [];
+  const bookedCustomerKeys = new Set(
+    (customerDays || []).filter((c) => (c.booked || 0) > 0).map((c) => customerKey(c)).filter(Boolean)
+  );
+  return (ticketDays || [])
+    .filter((row) => {
+      const key = customerKey(row);
+      return key && !bookedCustomerKeys.has(key);
+    })
+    .map((row) => {
+      const times = (row.walkins || []).filter((item) => item.startTime === currentRoundTime).map((item) => item.time);
+      return { docId: row.docId || "", customer: row.customer || "", tickets: times.length, times };
+    })
+    .filter((item) => item.tickets > 0);
+}
+
 // แยกแถวของแท็บ "ตรวจครั้งที่ N": ยังไม่ตรวจครั้งที่ N อยู่บน, ตรวจครั้งที่ N แล้วอยู่ล่าง (พับ)
 export function splitRowsForTab(rows, tabNo) {
   const pending = [];

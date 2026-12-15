@@ -21,6 +21,7 @@ import { planSnapshotCleanup } from "./snapshot-cleanup.js";
 import { buildArchiveRows, LOT_USAGE_HEADERS, parseArchiveRows } from "./usage-archive.js";
 import { buildCustomerArchiveRows, buildCustomerDays, CUSTOMER_DAY_HEADERS, inspectionNeedKeys, parseCustomerArchiveRows } from "./customer-days.js";
 import { buildTicketArchiveRows, buildTicketDays, parseTicketArchiveRows, TICKET_DAY_HEADERS } from "./ticket-report.js";
+import { extractUnbookedForRound } from "./field-round-view.js";
 import { calculateTicketAmount, TICKET_PRICE_PER_UNIT } from "./ticket-pricing.js";
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -2642,24 +2643,7 @@ export async function getDashboardData(dateStr) {
       current.groups.find((group) => group.isCurrentRound)?.startTime ||
       (targetDateStr === currentOperationalDate ? getCurrentOperationalBlock(new Date(nowMs))?.startTime : null) ||
       null;
-    const bookedCustomerKeys = new Set(customerDays.filter((c) => c.booked > 0).map((c) => c.docId || c.customer));
-    const urgentInCurrentRound = new Set(
-      targetExtras
-        .filter((extra) => extra.startTime === currentRoundTime)
-        .map((extra) => extra.docId || extra.customer),
-    );
-    const unbooked = !currentRoundTime
-      ? []
-      : ticketDays
-          .filter((row) => {
-            const key = row.docId || row.customer;
-            return key && !bookedCustomerKeys.has(key) && !urgentInCurrentRound.has(key);
-          })
-          .map((row) => {
-            const times = row.walkins.filter((item) => item.startTime === currentRoundTime).map((item) => item.time);
-            return { docId: row.docId, customer: row.customer, tickets: times.length, times };
-          })
-          .filter((item) => item.tickets > 0);
+    const unbooked = extractUnbookedForRound({ ticketDays, customerDays, currentRoundTime });
 
     roundPayment = {
       model: "round",

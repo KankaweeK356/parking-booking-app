@@ -156,4 +156,34 @@ test("rounds เรียงตามรอบ รวม usedFromTickets + late 
   ]);
 });
 
+test("คืนตั๋วเมื่อคนตรวจบันทึกใช้ 0: ไม่นับจ่ายซ้ำในหน้าติดตามลูกค้า (จ่าย 1 ขาด 1)", () => {
+  const date = "2026-12-11";
+  const bookings = [
+    { rowNumber: 1, docId: "D1", customer: "ก", lot: "A", slot: "A1", startTime: "07:00" },
+    { rowNumber: 2, docId: "D1", customer: "ก", lot: "A", slot: "A1", startTime: "15:00" },
+  ];
+  const tickets = [{ docId: "D1", ms: roundStartMs(date, "07:00") - 30 * 60000, quantity: 1 }];
+  const inspectionLogs = [{ operationalDate: date, docId: "D1", customer: "ก", lot: "A", startTime: "07:00", actualUsedSlots: 0, createdAt: "2026-12-11T01:30:00.000Z" }];
+  const { groups } = computeRoundPayments({ operationalDate: date, nowMs: roundStartMs(date, "07:00") + 86400000, bookings, tickets, inspectionLogs });
+  const [row] = buildCustomerDays({ date, groups });
+  assert.deepEqual([row.booked, row.paid, row.late, row.short], [2, 1, 0, 1]);
+  assert.deepEqual(row.slots.map((s) => [s.startTime, s.paid, s.late]), [["07:00", 0, 0], ["15:00", 1, 0]]);
+});
+
+test("ตั๋วคืนจากลานหนึ่งไปช่วยอีกลานในรอบเดียวกัน: ไม่ขึ้นขาดเกินจริง", () => {
+  const date = "2026-12-11";
+  const bookings = [
+    { rowNumber: 1, docId: "D1", customer: "ก", lot: "A", slot: "A1", startTime: "07:00" },
+    { rowNumber: 2, docId: "D1", customer: "ก", lot: "B", slot: "B1", startTime: "07:00" },
+  ];
+  const tickets = [{ docId: "D1", ms: roundStartMs(date, "07:00") - 30 * 60000, quantity: 1 }];
+  const inspectionLogs = [
+    { operationalDate: date, docId: "D1", customer: "ก", lot: "A", startTime: "07:00", actualUsedSlots: 0, createdAt: "2026-12-11T01:30:00.000Z" },
+    { operationalDate: date, docId: "D1", customer: "ก", lot: "B", startTime: "07:00", actualUsedSlots: 1, createdAt: "2026-12-11T01:31:00.000Z" },
+  ];
+  const { groups } = computeRoundPayments({ operationalDate: date, nowMs: roundStartMs(date, "07:00") + 86400000, bookings, tickets, inspectionLogs });
+  const [row] = buildCustomerDays({ date, groups });
+  assert.deepEqual([row.booked, row.paid, row.late, row.short, row.noTicket], [2, 0, 1, 1, false]);
+});
+
 console.log(`\n${passed} tests passed`);

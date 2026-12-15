@@ -65,7 +65,7 @@ export function buildLotUsage({ days = [], slotCountByLot = {}, archived = [] })
           }
           const entry = stat.customers.get(key);
           entry.booked += group.contracted || 0;
-          entry.paid += group.paid || 0;
+          entry.paid += group.usedFromTickets !== undefined ? Number(group.usedFromTickets) || 0 : group.paid || 0;
           entry.used += group.actualUsed || 0;
           if (group.deficit > 0 && !seenDeficit.has(key)) {
             seenDeficit.add(key);
