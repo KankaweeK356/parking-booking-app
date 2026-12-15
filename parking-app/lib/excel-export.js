@@ -84,7 +84,7 @@ export async function exportRevenueReconciliationExcel(data) {
   ws1.addRow(["รายงานสรุปยอดตั๋วและการชำระเงิน (Ticket & Payment Summary)"]);
   ws1.getRow(1).font = { name: "Sarabun", size: 16, bold: true, color: { argb: "FF0F172A" } };
 
-  ws1.addRow([`ช่วงวันที่ในตั๋ว: ${dateRange.startDate} ถึง ${dateRange.endDate} (รวม ${dateRange.days} วัน)`]);
+  ws1.addRow([`ช่วงวันที่ (ตัดรอบ 07:00): ${dateRange.startDate} ถึง ${dateRange.endDate} (รวม ${dateRange.days} วัน)`]);
   ws1.getRow(2).font = { name: "Sarabun", size: 11, color: { argb: "FF475569" } };
 
   const printedAtStr = new Intl.DateTimeFormat("th-TH-u-ca-gregory", {
@@ -104,7 +104,7 @@ export async function exportRevenueReconciliationExcel(data) {
   const kpiData = [
     ["1. ยอดขายตั๋วรวมทั้งหมด (รวมตั๋วล่วงหน้า + ตั๋วรายวัน)", totals.totalCash, "บาท"],
     ["2. ตั๋วรายวัน (เข้าจอดวันนั้น)", totals.earnedToday, "บาท"],
-    ["3. ตั๋วล่วงหน้า (เข้าจอดวันถัดไป)", totals.advanceTomorrow, "บาท"],
+    ["3. ตั๋วล่วงหน้า (จ่ายก่อนรอบ)", totals.advanceTomorrow, "บาท"],
     ["4. เกินยอดจอง (ตั๋วเกินสัญญา)", totals.surplus, "บาท"],
     ["5. ต่ำกว่ายอดจอง (ลูกค้าตีตั๋วน้อยกว่าจำนวนช่องที่จองไว้)", totals.shortfall, "บาท"],
   ];
@@ -277,7 +277,7 @@ export async function exportRevenueReconciliationExcel(data) {
   ws2.addRow(["รายละเอียดตั๋วรายวัน (Transaction-level Audit Trail)"]);
   ws2.getRow(1).font = { name: "Sarabun", size: 16, bold: true, color: { argb: "FF0F172A" } };
 
-  ws2.addRow([`ช่วงวันที่ในตั๋ว: ${dateRange.startDate} ถึง ${dateRange.endDate} | อ้างอิงแท็บ tbt_DailyFee ใน Google Sheets`]);
+  ws2.addRow([`ช่วงวันที่ (ตัดรอบ 07:00): ${dateRange.startDate} ถึง ${dateRange.endDate} | อ้างอิงแท็บ tbt_DailyFee ใน Google Sheets`]);
   ws2.getRow(2).font = { name: "Sarabun", size: 11, color: { argb: "FF475569" } };
   ws2.addRow([]); // Blank row 3
 

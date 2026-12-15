@@ -5,6 +5,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import Link from "next/link";
 import { exportRevenueReconciliationExcel } from "../../lib/excel-export";
 import { displayCustomerName } from "../../lib/display";
+import { addDaysToIso, getCurrentOperationalDateIso } from "../../lib/operational-day";
 
 function getBangkokDateObj() {
   const str = new Intl.DateTimeFormat("en-CA", {
@@ -25,14 +26,13 @@ function formatDate(d) {
   }).format(d);
 }
 
+// วันนับตามรอบ 07:00 (ก่อน 07:00 ยังเป็นของวันก่อน) เหมือนหน้าติดตามลูกค้า
 function getYesterdayIso() {
-  const d = getBangkokDateObj();
-  d.setUTCDate(d.getUTCDate() - 1);
-  return formatDate(d);
+  return addDaysToIso(getCurrentOperationalDateIso(), -1);
 }
 
 function getTodayIso() {
-  return formatDate(getBangkokDateObj());
+  return getCurrentOperationalDateIso();
 }
 
 function getThisMonthStartIso() {
@@ -304,15 +304,17 @@ export default function RevenueReconciliationPage() {
         )}
 
         <div className="alert alert-warning" style={{ marginBottom: 16 }}>
-          ตั้งแต่วันที่ 10/12/2026 ลูกค้าจ่ายตั๋ว “ก่อนรอบ” ของแต่ละรอบ — หน้านี้ยังคำนวณยอดรวมแบบเดิม ตัวเลขรวมไม่เปลี่ยน
-          แต่การแบ่งระหว่าง “ล่วงหน้า (จ่ายก่อนรอบ)” กับ “รายวัน (จ่ายหน้างาน)” อาจไม่ตรงกับความหมายใหม่ทั้งหมด โปรดยืนยันกับฝ่ายบัญชีก่อนใช้แบ่งยอด
+          ตั้งแต่วันที่ 10/12/2026 นับตั๋วตามเวลาพิมพ์ วันละ 07:00 ถึง 07:00 ของวันถัดไป และเทียบกับยอดจองของวันเดียวกัน
+          {reconData?.legacyDates?.length > 0 && (
+            <strong> · วันที่ {reconData.legacyDates.map((date) => `${date.slice(8)}/${date.slice(5, 7)}`).join(", ")} ยังแสดงแบบเดิม (ตัดเที่ยงคืน) เพราะตั๋วใน MIS ย้อนไม่ถึงแล้ว</strong>
+          )}
         </div>
 
         {/* กล่องเลือกช่วงวันที่ และปุ่มสั่งการแบบกระชับแถวเดียว */}
         <div className="card" style={{ marginBottom: 20, padding: "16px 20px", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
             <span style={{ fontWeight: 700, fontSize: 15, color: "#1e293b" }}>
-              📅 เลือกช่วงวันที่ในตั๋ว
+              📅 เลือกช่วงวันที่ (ตัดรอบ 07:00)
             </span>
             <div style={{ display: "flex", gap: 6 }}>
               <button
@@ -362,7 +364,7 @@ export default function RevenueReconciliationPage() {
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
             <div style={{ flex: "1 1 180px" }}>
-              <label style={{ fontSize: 13, color: "#475569", marginBottom: 4 }}>วันที่เริ่มต้น (วันที่ในตั๋ว)</label>
+              <label style={{ fontSize: 13, color: "#475569", marginBottom: 4 }}>วันที่เริ่มต้น</label>
               <input
                 type="date"
                 value={startDate}
@@ -371,7 +373,7 @@ export default function RevenueReconciliationPage() {
               />
             </div>
             <div style={{ flex: "1 1 180px" }}>
-              <label style={{ fontSize: 13, color: "#475569", marginBottom: 4 }}>วันที่สิ้นสุด (วันที่ในตั๋ว)</label>
+              <label style={{ fontSize: 13, color: "#475569", marginBottom: 4 }}>วันที่สิ้นสุด</label>
               <input
                 type="date"
                 value={endDate}
@@ -575,7 +577,7 @@ export default function RevenueReconciliationPage() {
               ฿{formatCurrency(totals.earnedToday)}
             </div>
             <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>
-              {formatNumber(totals.earnedToday / 100)} ใบ (จองรายวัน / ช่องรายวันเพิ่ม / ซื้อตั๋วเพิ่มหน้างาน)
+              {formatNumber(totals.earnedToday / 100)} ใบ (สิทธิ์ด่วน / ตีตั๋วหลังรอบเริ่มเพื่อจอดตามยอดจอง)
             </div>
           </div>
 
@@ -591,7 +593,7 @@ export default function RevenueReconciliationPage() {
             }}
           >
             <div style={{ fontSize: 13, fontWeight: 700, color: "#2563eb", marginBottom: 4 }}>
-              3. ตั๋วล่วงหน้า / จ่ายก่อนรอบ (เข้าจอดวันถัดไป)
+              3. ตั๋วล่วงหน้า / จ่ายก่อนรอบ
             </div>
             <div
               style={{
@@ -605,7 +607,7 @@ export default function RevenueReconciliationPage() {
               ฿{formatCurrency(totals.advanceTomorrow)}
             </div>
             <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>
-              {formatNumber(totals.advanceTomorrow / 100)} ใบ (ตีตั๋วล่วงหน้าตามสัญญาจอง)
+              {formatNumber(totals.advanceTomorrow / 100)} ใบ (ตีตั๋วก่อนรอบตามสัญญาจอง)
             </div>
           </div>
 
@@ -884,7 +886,7 @@ export default function RevenueReconciliationPage() {
           >
             <div className="recon-print-header">
               <div>
-                <h2>รายงานสรุปยอดตั๋วและการชำระเงินประจำวัน — วันที่ในตั๋ว: {page.date}</h2>
+                <h2>รายงานสรุปยอดตั๋วและการชำระเงินประจำวัน — วันที่: {page.date} (ตัดรอบ 07:00)</h2>
                 <p>
                   ลูกค้าทั้งหมด {page.items.length} ราย · ยอดจองรวม {formatNumber(page.dayTotals.bookedTickets)} ใบ · ยอดชำระจริง {formatNumber(page.dayTotals.paidTickets)} ใบ
                 </p>
@@ -905,7 +907,7 @@ export default function RevenueReconciliationPage() {
                 <strong>฿{formatCurrency(page.dayTotals.earnedToday)}</strong> ({formatNumber(page.dayTotals.earnedToday / 100)} ใบ)
               </div>
               <div className="recon-print-kpi">
-                <span>3. ตั๋วล่วงหน้า (จอดวันถัดไป):</span>{" "}
+                <span>3. ตั๋วล่วงหน้า (ก่อนรอบ):</span>{" "}
                 <strong>฿{formatCurrency(page.dayTotals.advanceTomorrow)}</strong> ({formatNumber(page.dayTotals.advanceTomorrow / 100)} ใบ)
               </div>
               <div className="recon-print-kpi">

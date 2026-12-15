@@ -19,9 +19,15 @@ import {
   getTodaySerial,
   isClosingReason,
   FAR_FUTURE_SERIAL,
+  getRoundDaysData,
+  getTicketDayArchive,
+  getCustomerDayArchive,
 } from "./sheets.js";
-import { isVerticalAllocationActive } from "./operational-day.js";
+import { getCurrentOperationalDateIso, isVerticalAllocationActive, ROUND_PAYMENT_START_DATE } from "./operational-day.js";
 import { TICKET_PRICE_PER_UNIT } from "./ticket-pricing.js";
+import { buildCustomerDays } from "./customer-days.js";
+import { roundStartMs } from "./round-payment.js";
+import { buildRoundReconDay, countingWindow } from "./recon-round.js";
 
 export const RECON_STATUS = {
   BALANCED: "ตรงตามยอดจอง",
@@ -69,6 +75,9 @@ export async function getRevenueReconciliationData({ startDate, endDate, autoArc
     allAdjustments,
     archiveData,
     custSummaryRangeData,
+    roundData,
+    ticketDayArchive,
+    customerDayArchive,
   ] = await Promise.all([
     getTransectionRows(),
     getUrgentAccessLogs(),
@@ -86,6 +95,9 @@ export async function getRevenueReconciliationData({ startDate, endDate, autoArc
       endDate: isoFromSerial(endSerial + 1),
       mode: "range",
     }).catch(() => ({ dailyBreakdown: [] })),
+    getRoundDaysData({ from: isoFromSerial(startSerial), to: isoFromSerial(endSerial) }),
+    getTicketDayArchive({ from: isoFromSerial(startSerial), to: isoFromSerial(endSerial) }),
+    getCustomerDayArchive({ from: isoFromSerial(startSerial), to: isoFromSerial(endSerial) }),
   ]);
 
   const slotNumberByCode = new Map((slotsWithStatus || []).map((slot) => [slot.slotCode, slot.number]));
@@ -126,6 +138,23 @@ export async function getRevenueReconciliationData({ startDate, endDate, autoArc
   // วันที่มีตั๋วสดใน tbt_DailyFee (Rolling 5 วันล่าสุด)
   const liveDates = new Set(allTransactions.map((t) => t.dateStr));
 
+  // ---------- กติการอบ 07:00 (ตั้งแต่ ROUND_PAYMENT_START_DATE) ----------
+  // นับตามรอบได้เมื่อรู้ทั้งตั๋วและการแบ่งก่อนรอบ/หน้างาน: ตั๋วใน MIS ยังครบ หรือเก็บย้อนหลังไว้แล้ว
+  const groupByDate = (rows) => rows.reduce((map, row) => map.set(row.date, [...(map.get(row.date) || []), row]), new Map());
+  const liveRoundDays = new Map((roundData.days || []).map((day) => [day.date, day]));
+  const archivedTicketsByDate = groupByDate(ticketDayArchive);
+  const archivedCustomersByDate = groupByDate(customerDayArchive);
+  const earliestTicketMs = roundData.ticketsFrom ? Date.parse(roundData.ticketsFrom) : Infinity;
+  const hasLiveRounds = (date) => earliestTicketMs <= roundStartMs(isoFromSerial(isoDateToSerial(date) - 1), "07:00") - 4 * 60 * 60 * 1000;
+  const countsByRound = (date) =>
+    date >= ROUND_PAYMENT_START_DATE &&
+    (hasLiveRounds(date) || (archivedTicketsByDate.has(date) && archivedCustomersByDate.has(date)));
+  const reconNames = new Map([...docIdToCustomerName, ...masterMap]);
+  const activeUrgentLogs = urgentLogs.filter((log) => !cancelledUrgentKeys.has(`${log.slot}::${log.startTime}`));
+  const statusByKey = Object.fromEntries(Object.entries(RECON_STATUS_KEY).map(([name, key]) => [key, RECON_STATUS[name]]));
+  const currentOperationalDate = getCurrentOperationalDateIso();
+  const legacyDates = [];
+
   // ผลลัพธ์รวม
   const customerSummary = [];
   const rawTransactions = [];
@@ -145,6 +174,39 @@ export async function getRevenueReconciliationData({ startDate, endDate, autoArc
     const dIso = isoFromSerial(currentSerial);
     const tomorrowSerial = currentSerial + 1;
     const tomorrowIso = isoFromSerial(tomorrowSerial);
+
+    // วันที่นับตามรอบ 07:00: ตั๋วของวันเทียบกับยอดจองวันเดียวกัน (ไม่เขียนเข้า Accounting Archive เพราะโครงเดิมแปลว่า "จ่ายล่วงหน้าวันถัดไป")
+    if (countsByRound(dIso)) {
+      const liveDay = liveRoundDays.get(dIso);
+      const { fromMs, toMs } = countingWindow(dIso);
+      const tickets = liveDay
+        ? allTransactions
+            .filter((t) => Number.isFinite(t.instantMs) && t.instantMs >= fromMs && t.instantMs < toMs)
+            .map((t) => ({ docId: t.boothCode, ms: t.instantMs, quantity: t.quantity, createDate: t.createDate || t.docDate, sheetRow: t.sheetRow }))
+        : archivedTicketsByDate.get(dIso).map((row) => ({ docId: row.docId, customer: row.customer, quantity: row.tickets })).filter((row) => row.quantity > 0);
+      const day = buildRoundReconDay({
+        date: dIso,
+        customers: liveDay ? buildCustomerDays(liveDay) : archivedCustomersByDate.get(dIso),
+        tickets,
+        urgentLogs: activeUrgentLogs,
+        names: reconNames,
+        price: TICKET_PRICE_PER_UNIT,
+      });
+      day.items.forEach((item) => {
+        uniqueCustomers.add(item.boothCode);
+        customerSummary.push({ ...item, status: statusByKey[item.statusKey], avgUsed: avgByDocId[item.boothCode] ?? avgByDocId[item.customerName] ?? 0 });
+        grandTotalCash += item.totalPaid;
+        grandEarnedToday += item.earnedToday;
+        grandAdvanceTomorrow += item.advanceTomorrow;
+        grandSurplus += item.surplus;
+        grandShortfall += item.shortfall;
+        grandPaidTickets += item.paidTickets;
+        grandBookedTickets += item.bookedTickets;
+      });
+      day.transactions.forEach((tx) => rawTransactions.push(tx));
+      continue;
+    }
+    if (dIso >= ROUND_PAYMENT_START_DATE && dIso <= currentOperationalDate) legacyDates.push(dIso);
 
     const hasLiveTickets = liveDates.has(dIso);
     const archivedForDay = (archiveData?.customerSummary || []).filter((c) => c.date === dIso);
@@ -617,5 +679,6 @@ export async function getRevenueReconciliationData({ startDate, endDate, autoArc
     },
     customerSummary,
     rawTransactions,
+    legacyDates, // วันที่ตั้งแต่เริ่มกติกาใหม่ แต่ยังแสดงแบบเดิม (ตั๋วใน MIS ย้อนไม่ถึง)
   };
 }
