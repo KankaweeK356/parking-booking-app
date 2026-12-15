@@ -1,4 +1,5 @@
 // แผงข้อมูลของหน้า "ติดตามลูกค้าและงานจัดพื้นที่" — รับข้อมูลที่คำนวณแล้ว ไม่เรียก API เอง
+import { Fragment, useState } from "react";
 import { formatBangkokTime } from "../lib/operational-day";
 import { displayCustomerName, displayLotName } from "../lib/display";
 
@@ -6,6 +7,9 @@ export function thaiDate(iso) {
   if (!iso) return "-";
   return new Intl.DateTimeFormat("th-TH-u-ca-gregory", { timeZone: "UTC", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(`${iso}T00:00:00Z`));
 }
+
+// สีของช่อง % ของยอดจอง: ต่ำกว่า 100 แดง · ครบ 100 เขียว · เกิน 100 เหลือง
+export const pctClass = (value) => (value === null || value === undefined ? "" : value > 100 ? "tr-over" : value === 100 ? "tr-ok" : "tr-no");
 
 const shortDate = (iso) => thaiDate(iso).slice(0, 5);
 const periodLabel = (from, to) => `${thaiDate(from)}${from !== to ? ` – ${thaiDate(to)}` : ""}`;
@@ -39,7 +43,31 @@ function RuleNotes({ from, startDate, missingDays }) {
   );
 }
 
-export function CustomerPanel({ customers, from, to, startDate, missingDays = [], openCustomer, setOpenCustomer }) {
+// รายละเอียดของคนหนึ่งในหนึ่งวัน: จองลานไหน รอบไหน จ่ายจริงเท่าไร
+function SlotDetail({ slots }) {
+  if (!slots?.length) return <p className="fu-note">วันนี้ไม่มีรายละเอียดลาน/รอบเก็บไว้</p>;
+  return (
+    <table className="fu-table fu-sub">
+      <thead><tr><th>รอบ · ลาน</th><th>จอง</th><th>จ่ายรวม</th><th>ยังขาด</th></tr></thead>
+      <tbody>
+        {slots.map((slot) => {
+          const short = Math.max(0, slot.booked - slot.paid - slot.late);
+          return (
+            <tr key={`${slot.startTime}-${slot.lot}`}>
+              <td>{slot.startTime}<small>{displayLotName(slot.lot)}</small></td>
+              <td>{slot.booked}</td>
+              <td>{slot.paid + slot.late}{slot.late > 0 && <small className="fu-warn">ช้า {slot.late}</small>}</td>
+              <td className={short > 0 ? "fu-bad" : ""}>{short}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+export function CustomerPanel({ customers, tickets, from, to, startDate, missingDays = [], openCustomer, setOpenCustomer }) {
+  const [openDay, setOpenDay] = useState(null);
   const customer = openCustomer ? customers.customers.find((c) => customerId(c) === openCustomer) : null;
   const multiDay = from !== to;
 
@@ -59,17 +87,24 @@ export function CustomerPanel({ customers, from, to, startDate, missingDays = []
         </div>
         <div className="fu-table-wrap">
           <table className="fu-table">
-            <thead><tr><th>วันที่</th><th>จอง</th><th>จ่ายก่อนรอบ</th><th>จ่ายช้า</th><th>ยังขาด</th></tr></thead>
+            <thead><tr><th>วันที่</th><th>จอง</th><th>จ่ายก่อนรอบ</th><th>จ่ายช้า</th><th>จ่ายรวม</th><th>ยังขาด</th></tr></thead>
             <tbody>
-              {customer.days.map((day) => (
-                <tr key={day.date}>
-                  <td>{shortDate(day.date)}{day.noTicket && <span className="fu-badge">ไม่มีตั๋ว{day.carsSeen ? " · เจอรถ" : ""}</span>}</td>
-                  <td>{day.booked}</td>
-                  <td>{day.paid}</td>
-                  <td className={day.late > 0 ? "fu-warn" : ""}>{day.late}</td>
-                  <td className={day.short > 0 ? "fu-bad" : ""}>{day.short}</td>
-                </tr>
-              ))}
+              {customer.days.map((day) => {
+                const open = customer.days.length === 1 || openDay === day.date;
+                return (
+                  <Fragment key={day.date}>
+                    <tr className="fu-row" onClick={() => setOpenDay(open ? null : day.date)}>
+                      <td>{shortDate(day.date)}{customer.days.length > 1 && (open ? " ▾" : " ▸")}{day.noTicket && <span className="fu-badge">ไม่มีตั๋ว{day.carsSeen ? " · เจอรถ" : ""}</span>}</td>
+                      <td>{day.booked}</td>
+                      <td>{day.paid}</td>
+                      <td className={day.late > 0 ? "fu-warn" : ""}>{day.late}</td>
+                      <td><strong>{day.paid + day.late}</strong></td>
+                      <td className={day.short > 0 ? "fu-bad" : ""}>{day.short}</td>
+                    </tr>
+                    {open && <tr><td colSpan={6}><SlotDetail slots={day.slots} /></td></tr>}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -79,6 +114,10 @@ export function CustomerPanel({ customers, from, to, startDate, missingDays = []
 
   const t = customers.totals;
   const first = followFirst(customers.customers);
+  const hasTickets = tickets?.total > 0;
+  const usedOnBooking = hasTickets ? tickets.total - t.excess - tickets.unbooked.tickets : 0;
+  // จ่ายรวมนับสิทธิ์ที่ยกมาจากตั๋วของวันก่อนด้วย จึงอาจมากกว่าตั๋วของช่วงนี้ที่ใช้กับยอดจอง
+  const carried = hasTickets && from >= startDate && missingDays.length === 0 ? t.paid + t.late - usedOnBooking : 0;
   return (
     <div className="card">
       <h2 className="fu-title">ลูกค้า {periodLabel(from, to)}</h2>
@@ -93,15 +132,25 @@ export function CustomerPanel({ customers, from, to, startDate, missingDays = []
               ))}</p>
             )}
           </div>
+          {hasTickets && (
+            <>
+              <p className="tr-lead">ตั๋วทั้งหมด {formatNumber(tickets.total)} ใบ</p>
+              <div className="tr-chips">
+                <span className="tr-accent">ใช้กับยอดจอง {formatNumber(usedOnBooking)}</span>
+                <span className="tr-over">เกินจอง {formatNumber(t.excess)}</span>
+                <span className="tr-walk">ไม่มียอดจอง {formatNumber(tickets.unbooked.tickets)}</span>
+              </div>
+            </>
+          )}
           <div className="fu-table-wrap">
-            <table className="fu-table">
-              <thead><tr><th>ลูกค้า</th><th>จอง</th><th>จ่ายก่อนรอบ</th><th>จ่ายช้า</th><th>ยังขาด</th></tr></thead>
+            <table className="tr-table">
+              <thead><tr><th className="tr-name">ลูกค้า</th><th>จอง</th><th>จ่ายก่อนรอบ</th><th>จ่ายช้า</th><th className="tr-accent">จ่ายรวม</th><th className="tr-no">ยังขาด</th><th className="tr-over">ตั๋วเกิน</th><th>% ของยอดจอง</th></tr></thead>
               <tbody>
                 {customers.customers.map((item) => {
                   const notFull = item.shortDays.length + item.noTicketDays.length;
                   return (
                     <tr key={customerId(item)} className="fu-row" onClick={() => setOpenCustomer(customerId(item))}>
-                      <td>
+                      <td className="tr-name">
                         <strong>{nameOf(item)}</strong>
                         <small>{item.docId}{multiDay && notFull > 0 ? ` · ไม่ครบ ${notFull} จาก ${item.daysCount} วัน` : ""}</small>
                         {item.noTicketDays.length > 0 && (
@@ -111,14 +160,35 @@ export function CustomerPanel({ customers, from, to, startDate, missingDays = []
                       <td>{item.booked}</td>
                       <td>{item.paid}</td>
                       <td className={item.late > 0 ? "fu-warn" : ""}>{item.late}</td>
-                      <td className={item.short > 0 ? "fu-bad" : ""}>{item.short}</td>
+                      <td className="tr-accent">{item.paid + item.late}</td>
+                      <td className={item.short > 0 ? "tr-no" : ""}>{item.short}</td>
+                      <td className={item.excess > 0 ? "tr-over" : ""}>{item.tickets === null ? "–" : item.excess}</td>
+                      <td className={pctClass(item.ticketPct)}>{item.ticketPct === null ? "–" : `${item.ticketPct}%`}</td>
                     </tr>
                   );
                 })}
+                <tr className="tr-total">
+                  <td className="tr-name">รวมคนจอง</td>
+                  <td>{formatNumber(t.booked)}</td>
+                  <td>{formatNumber(t.paid)}</td>
+                  <td>{formatNumber(t.late)}</td>
+                  <td className="tr-accent">{formatNumber(t.paid + t.late)}</td>
+                  <td className="tr-no">{formatNumber(t.short)}</td>
+                  <td className="tr-over">{hasTickets ? formatNumber(t.excess) : "–"}</td>
+                  <td>{t.ticketPct === null ? "–" : `${t.ticketPct}%`}</td>
+                </tr>
+                {hasTickets && tickets.unbooked.people > 0 && (
+                  <tr className="tr-total">
+                    <td className="tr-name tr-walk">ไม่จอง {tickets.unbooked.people} ราย</td>
+                    <td>–</td><td>–</td><td>–</td><td className="tr-walk">{formatNumber(tickets.unbooked.tickets)}</td><td>–</td><td>–</td><td>–</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
-          <p className="fu-note">หน่วยเป็นใบ (1 ใบ = จอด 1 ช่อง 1 รอบ) · <strong>จ่ายก่อนรอบ</strong> = ซื้อตั๋วก่อนรอบเริ่ม · <strong>จ่ายช้า</strong> = ซื้อหลังรอบเริ่มเพื่อครอบช่องที่จอดเกินจากที่จ่ายไว้ · <strong>ยังขาด</strong> = จอง − จ่ายก่อนรอบ − จ่ายช้า · เรียงจากยังขาดมากไปน้อย กดที่ชื่อเพื่อดูรายวัน</p>
+          {carried > 0 && <p className="fu-note">จ่ายรวม {formatNumber(t.paid + t.late)} มี {formatNumber(carried)} ใบยกมาจากตั๋วที่ตีไว้ก่อนช่วงที่เลือก จึงไม่อยู่ในยอดใช้กับยอดจอง {formatNumber(usedOnBooking)}</p>}
+          {hasTickets && <p className="fu-note">% ของยอดจอง = ตั๋วที่ตีในช่วงนั้น ÷ จอง · รายชื่อคนไม่จองพร้อมเวลาอยู่ในแท็บการใช้ลาน</p>}
+          <p className="fu-note">หน่วยเป็นใบ (1 ใบ = จอด 1 ช่อง 1 รอบ) · <strong>จ่ายก่อนรอบ</strong> = ซื้อตั๋วก่อนรอบเริ่ม · <strong>จ่ายช้า</strong> = ซื้อหลังรอบเริ่มเพื่อครอบช่องที่จอดเกินจากที่จ่ายไว้ · <strong>จ่ายรวม</strong> = จ่ายก่อนรอบ + จ่ายช้า · <strong>ยังขาด</strong> = จอง − จ่ายรวม · เรียงจากยังขาดมากไปน้อย กดที่ชื่อเพื่อดูรายลาน/รอบ</p>
         </>
       )}
     </div>
@@ -287,10 +357,10 @@ export function UsagePanel({ usage, from, to, openLot, setOpenLot }) {
   const total = { hasData: capacity > 0, pct: capacity > 0 ? Math.round((used / capacity) * 1000) / 10 : 0 };
   return (
     <div className="card">
-      <h2 className="fu-title">การใช้ลาน {label}</h2>
+      <h2 className="fu-title">ผลตรวจรถ {label}</h2>
       {skippedNote}
       <div className="fu-lead">
-        <p><strong>รวมทุกลาน {total.pct}%</strong> ({formatNumber(used)} จาก {formatNumber(capacity)} ช่อง-รอบ)</p>
+        <p><strong>จอดจริง {total.pct}%</strong> · เจอ {formatNumber(used)} ครั้ง จากที่จอดได้ {formatNumber(capacity)} ครั้ง (1 ครั้ง = 1 ช่อง 1 รอบ) · ไม่ใช่จำนวนตั๋ว</p>
         <p>ใช้มากสุด: {displayLotName(usage.summary.busiestLot)} · ว่างสุด: {displayLotName(usage.summary.emptiestLot)} · รอบแน่นสุด: {usage.summary.busiestRound}</p>
       </div>
       <table className="fu-heat">

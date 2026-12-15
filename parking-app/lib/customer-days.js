@@ -4,18 +4,18 @@
 //  ตั๋วที่ซื้อระหว่างรอบแต่ไม่ถูกใช้ ยกไปเป็น "จ่ายก่อนรอบ" ของรอบถัดไป จึงไม่นับเป็นจ่ายช้า
 import { OPERATIONAL_TIME_BLOCKS } from "./operational-day.js";
 
-export const CUSTOMER_DAY_HEADERS = ["Operational_Date", "DocId", "Customer", "Booked", "Paid_Before", "Paid_Late", "Short", "No_Ticket", "Cars_Seen", "Recorded_At"];
+export const CUSTOMER_DAY_HEADERS = ["Operational_Date", "DocId", "Customer", "Booked", "Paid_Before", "Paid_Late", "Short", "No_Ticket", "Cars_Seen", "Recorded_At", "Slots"];
 
 const keyOf = (item) => item.docId || item.customer || item.customerName;
 
 export function buildCustomerDays({ date, groups = [] }) {
   const byCustomer = new Map();
-  const seenRounds = new Set();
+  const lateLeft = new Map(); // ยอดจ่ายช้าของ ลูกค้า+รอบ ที่ยังไม่ได้แบ่งลงลาน
   groups.forEach((group) => {
     const key = keyOf(group);
     if (!key) return;
     if (!byCustomer.has(key)) {
-      byCustomer.set(key, { date, docId: group.docId || "", customer: group.customer || "", booked: 0, paid: 0, late: 0, tickets: 0, carsSeen: false });
+      byCustomer.set(key, { date, docId: group.docId || "", customer: group.customer || "", booked: 0, paid: 0, late: 0, tickets: 0, carsSeen: false, slots: [] });
     }
     const row = byCustomer.get(key);
     row.booked += group.contracted || 0;
@@ -23,11 +23,16 @@ export function buildCustomerDays({ date, groups = [] }) {
     if (group.hasOverride && group.actualUsed > 0) row.carsSeen = true;
     // ตั๋วระหว่างรอบและช่องเกินสิทธิ์เป็นยอดของ ลูกค้า+รอบ (ทุกลานรวมกัน) จึงนับครั้งเดียว
     const roundKey = `${key}::${group.startTime}`;
-    if (seenRounds.has(roundKey)) return;
-    seenRounds.add(roundKey);
-    const during = Number(group.ticketsDuringRound) || 0;
-    row.tickets += during;
-    row.late += Math.min(during, Number(group.onSiteExtra) || 0);
+    if (!lateLeft.has(roundKey)) {
+      const during = Number(group.ticketsDuringRound) || 0;
+      const late = Math.min(during, Number(group.onSiteExtra) || 0);
+      row.tickets += during;
+      row.late += late;
+      lateLeft.set(roundKey, late);
+    }
+    const late = Math.min(lateLeft.get(roundKey), Math.max(0, (group.actualUsed || 0) - (group.paid || 0)));
+    lateLeft.set(roundKey, lateLeft.get(roundKey) - late);
+    row.slots.push({ startTime: group.startTime, lot: group.lot, booked: group.contracted || 0, paid: group.paid || 0, late });
   });
   return Array.from(byCustomer.values()).map(({ tickets, ...row }) => ({
     ...row,
@@ -45,15 +50,23 @@ export function legacyCustomerDays(dailyRows = []) {
   });
 }
 
+const percentOf = (value, base) => (value !== null && base > 0 ? Math.round((value / base) * 100) : null);
+
 export function summarizeCustomers(dayRows = []) {
   const byCustomer = new Map();
   dayRows.forEach((row) => {
     const key = keyOf(row);
     if (!key) return;
     if (!byCustomer.has(key)) {
-      byCustomer.set(key, { docId: row.docId || "", customerName: row.customer || "", days: [], booked: 0, paid: 0, late: 0, short: 0, noTicketDays: [], shortDays: [], fullDays: 0 });
+      byCustomer.set(key, { docId: row.docId || "", customerName: row.customer || "", days: [], booked: 0, paid: 0, late: 0, short: 0, noTicketDays: [], shortDays: [], fullDays: 0, tickets: null, excess: 0, ticketBooked: 0 });
     }
     const entry = byCustomer.get(key);
+    // ยอดตั๋วมีเฉพาะวันที่คำนวณรายรอบได้ % ของยอดจองจึงคิดจากยอดจองของวันเหล่านั้นเท่านั้น
+    if (row.tickets !== undefined) {
+      entry.tickets = (entry.tickets || 0) + row.tickets;
+      entry.excess += row.excess || 0;
+      entry.ticketBooked += row.booked;
+    }
     if (!entry.customerName && row.customer) entry.customerName = row.customer;
     entry.days.push(row);
     entry.booked += row.booked;
@@ -67,6 +80,7 @@ export function summarizeCustomers(dayRows = []) {
   const byDate = (a, b) => String(a.date).localeCompare(String(b.date));
   const customers = Array.from(byCustomer.values()).map((entry) => ({
     ...entry,
+    ticketPct: percentOf(entry.tickets, entry.ticketBooked),
     daysCount: entry.days.length,
     days: entry.days.sort(byDate),
     noTicketDays: entry.noTicketDays.sort(byDate),
@@ -82,6 +96,9 @@ export function summarizeCustomers(dayRows = []) {
       paid: sum("paid"),
       late: sum("late"),
       short: sum("short"),
+      tickets: customers.reduce((total, c) => total + (c.tickets || 0), 0),
+      excess: sum("excess"),
+      ticketPct: percentOf(customers.reduce((total, c) => total + (c.tickets || 0), 0), sum("ticketBooked")),
       lateCustomers: customers.filter((c) => c.late > 0).length,
       shortCustomers: customers.filter((c) => c.short > 0).length,
       noTicketCustomers: customers.filter((c) => c.noTicketDays.length > 0).length,
@@ -122,13 +139,26 @@ export function buildInspectionCoverage(needs = [], inspectionLogs = []) {
   return { rounds: list, totals: { need: sum("need"), first: sum("first"), second: sum("second"), changed } };
 }
 
+// คอลัมน์ K เก็บรายละเอียดลาน/รอบเป็น JSON [[รอบ, ลาน, จอง, ก่อนรอบ, ช้า], ...]
+const packSlots = (slots) => (slots?.length ? JSON.stringify(slots.map((s) => [s.startTime, s.lot, s.booked, s.paid, s.late])) : "");
+
+function unpackSlots(value) {
+  try {
+    const list = JSON.parse(value || "");
+    return { slots: list.map(([startTime, lot, booked, paid, late]) => ({ startTime, lot, booked, paid, late })) };
+  } catch {
+    return {}; // แถวเก่าที่ยังไม่มีคอลัมน์นี้
+  }
+}
+
 export function buildCustomerArchiveRows(dayRows = [], recordedAt = "") {
-  return dayRows.map((row) => [row.date, row.docId, row.customer, row.booked, row.paid, row.late, row.short, row.noTicket ? "Y" : "N", row.carsSeen ? "Y" : "N", recordedAt]);
+  return dayRows.map((row) => [row.date, row.docId, row.customer, row.booked, row.paid, row.late, row.short, row.noTicket ? "Y" : "N", row.carsSeen ? "Y" : "N", recordedAt, packSlots(row.slots)]);
 }
 
 export function parseCustomerArchiveRows(values = []) {
   return values
     .map((row) => ({
+      ...unpackSlots(row[10]),
       date: String(row[0] || "").trim(),
       docId: String(row[1] ?? "").trim(),
       customer: String(row[2] || "").trim(),

@@ -63,6 +63,20 @@ test("สรุปรายลูกค้า: จำนวนคน วัน�
   assert.deepEqual(result.customers[1].shortDays, [{ date: "2026-12-11", short: 3 }]);
 });
 
+test("สรุปรายลูกค้า: รวมตั๋วและตั๋วเกิน · % ของยอดจองคิดเฉพาะวันที่มีข้อมูลตั๋ว", () => {
+  const day = (over) => ({ date: "2026-12-11", docId: "D1", customer: "ก", booked: 3, paid: 3, late: 0, short: 0, noTicket: false, carsSeen: false, ...over });
+  const result = summarizeCustomers([
+    day({ tickets: 7, excess: 4 }),
+    day({ date: "2026-12-01" }),
+    day({ docId: "D2", customer: "ข", booked: 4, paid: 2, short: 2, tickets: 2, excess: 0 }),
+    day({ docId: "D3", customer: "ค", date: "2026-12-01" }),
+  ]);
+  const byId = Object.fromEntries(result.customers.map((c) => [c.docId, c]));
+  assert.deepEqual([byId.D1.tickets, byId.D1.excess, byId.D1.ticketPct], [7, 4, 233]);
+  assert.deepEqual([byId.D3.tickets, byId.D3.ticketPct], [null, null]);
+  assert.deepEqual([result.totals.tickets, result.totals.excess, result.totals.ticketPct], [9, 4, 129]);
+});
+
 test("ตรวจครบไหม: ครั้งที่ 1 / 2 ต่อรอบ และนับเฉพาะชุดที่ตัวเลขเปลี่ยน", () => {
   const needs = [{ date: "2026-12-11", keys: ["D1::A::07:00", "D2::A::07:00", "D1::A::11:00"] }];
   const log = (docId, startTime, used, createdAt) => ({ operationalDate: "2026-12-11", docId, lot: "A", startTime, actualUsedSlots: used, createdAt });
@@ -79,6 +93,29 @@ test("แถวเก็บในชีตอ่านกลับได้ค�
   const rows = buildCustomerArchiveRows([{ date: "2026-12-11", docId: "D1", customer: "ก", booked: 4, paid: 1, late: 2, short: 1, noTicket: false, carsSeen: true }], "t");
   assert.deepEqual(parseCustomerArchiveRows(rows)[0], { date: "2026-12-11", docId: "D1", customer: "ก", booked: 4, paid: 1, late: 2, short: 1, noTicket: false, carsSeen: true });
   assert.equal(parseCustomerArchiveRows([["bad"], []]).length, 0);
+});
+
+test("รายละเอียดลาน/รอบ: แบ่งยอดจ่ายช้าให้ลานที่จอดเกินสิทธิ์ และรวมแล้วเท่ายอดของคนนั้น", () => {
+  const shared = { startTime: "15:00", onSiteExtra: 3, ticketsDuringRound: 2, hasOverride: true };
+  const [row] = buildCustomerDays({ date: "2026-12-11", groups: [
+    group({ lot: "A", contracted: 2, paid: 2, actualUsed: 2 }),
+    group({ ...shared, lot: "A", contracted: 2, paid: 0, actualUsed: 1 }),
+    group({ ...shared, lot: "B", contracted: 3, paid: 1, actualUsed: 3 }),
+  ] });
+  assert.deepEqual(row.slots, [
+    { startTime: "07:00", lot: "A", booked: 2, paid: 2, late: 0 },
+    { startTime: "15:00", lot: "A", booked: 2, paid: 0, late: 1 },
+    { startTime: "15:00", lot: "B", booked: 3, paid: 1, late: 1 },
+  ]);
+  assert.deepEqual([row.booked, row.paid, row.late, row.short], [7, 3, 2, 2]);
+});
+
+test("รายละเอียดลาน/รอบเก็บลงชีตแล้วอ่านกลับได้ · แถวเก่าที่ไม่มีคอลัมน์นี้ยังอ่านได้", () => {
+  const slots = [{ startTime: "07:00", lot: "ลานจอด 5", booked: 4, paid: 1, late: 2 }];
+  const rows = buildCustomerArchiveRows([{ date: "2026-12-11", docId: "D1", customer: "ก", booked: 4, paid: 1, late: 2, short: 1, noTicket: false, carsSeen: true, slots }], "t");
+  assert.deepEqual(parseCustomerArchiveRows(rows)[0].slots, slots);
+  assert.equal("slots" in parseCustomerArchiveRows([rows[0].slice(0, 10)])[0], false);
+  assert.equal("slots" in parseCustomerArchiveRows([[...rows[0].slice(0, 10), "เสีย"]])[0], false);
 });
 
 console.log(`\n${passed} tests passed`);

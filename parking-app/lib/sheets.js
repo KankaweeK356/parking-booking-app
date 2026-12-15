@@ -19,6 +19,7 @@ import { computeRoundPayments, roundStartMs } from "./round-payment.js";
 import { planSnapshotCleanup } from "./snapshot-cleanup.js";
 import { buildArchiveRows, LOT_USAGE_HEADERS, parseArchiveRows } from "./usage-archive.js";
 import { buildCustomerArchiveRows, buildCustomerDays, CUSTOMER_DAY_HEADERS, inspectionNeedKeys, parseCustomerArchiveRows } from "./customer-days.js";
+import { buildTicketArchiveRows, buildTicketDays, parseTicketArchiveRows, TICKET_DAY_HEADERS } from "./ticket-report.js";
 import { calculateTicketAmount, TICKET_PRICE_PER_UNIT } from "./ticket-pricing.js";
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
@@ -2202,18 +2203,32 @@ export async function createPaymentSnapshot(operationalDate) {
 // 2. ตรวจสอบการชำระเงินจาก Transection: นับว่าจ่ายเมื่อมีรายการของ Doc_Id ในวันก่อนหน้า target date 1 วัน (dayBefore)
 // 3. ตั้งแต่วันตัดรอบ VERTICAL_ALLOCATION_CUTOVER_DATE เป็นต้นไป: จัดสรรตั๋วแนวตั้ง (รอบเวลา -> หมายเลขช่อง) และรองรับการปรับยอดใช้จริงหน้างาน
 // คำนวณสิทธิ์ตั๋วรายรอบของ 1 วันปฏิบัติการ (ใช้ร่วมกันระหว่าง Dashboard และหน้าติดตาม) — ไม่เขียนชีต
-export function computeRoundDay({ date, allBookings, adjustments, urgentLogs, slotNumberByCode, tickets, inspectionLogs, nowMs, carryInByDoc, carryDeficitInByDoc }) {
+// การจองที่ใช้งานอยู่ในวันนั้น (ตัดรายการปิด/ลด/พักออก)
+function activeBookingsOn(date, allBookings, adjustments) {
   const serial = isoDateToSerial(date);
   const adjusted = new Set(
     adjustments
       .filter((row) => (row.action.includes("ลด") || row.action.includes("พัก")) && isoDateToSerial(row.startDate) <= serial && serial <= isoDateToSerial(row.endDate))
       .map((row) => row.rowNumber)
   );
-  const active = allBookings.filter((b) => {
+  return allBookings.filter((b) => {
     if (!b.startSerial || isClosingReason(b.reason) || adjusted.has(b.rowNumber)) return false;
     const endEff = b.endEffectiveSerial !== null && b.endEffectiveSerial !== undefined ? b.endEffectiveSerial : FAR_FUTURE_SERIAL;
     return b.startSerial <= serial && serial <= endEff;
   });
+}
+
+function countSlotsByLot(slots) {
+  const counts = {};
+  slots.forEach((slot) => {
+    if (!slot.lot || slot.isRoad || slot.status === "ปิด") return;
+    counts[slot.lot] = (counts[slot.lot] || 0) + 1;
+  });
+  return counts;
+}
+
+export function computeRoundDay({ date, allBookings, adjustments, urgentLogs, slotNumberByCode, tickets, inspectionLogs, nowMs, carryInByDoc, carryDeficitInByDoc }) {
+  const active = activeBookingsOn(date, allBookings, adjustments);
   const docIdByCustomer = new Map();
   allBookings.forEach((b) => { if (b.customer && b.docId && !docIdByCustomer.has(b.customer)) docIdByCustomer.set(b.customer, b.docId); });
 
@@ -2282,23 +2297,30 @@ export async function cleanupOldPaymentSnapshots() {
 //  Lot_Usage_Daily = ลาน × รอบ ต่อวัน, Customer_Round_Daily = ลูกค้า ต่อวัน
 export async function archiveRoundResults(dates) {
   const targets = (dates || []).filter(Boolean).sort();
-  if (targets.length === 0) return { usage: [], customers: [], skipped: [] };
+  if (targets.length === 0) return { usage: [], customers: [], tickets: [], skipped: [] };
   await ensureSheet("Lot_Usage_Daily", LOT_USAGE_HEADERS, 2);
   await ensureSheet("Customer_Round_Daily", CUSTOMER_DAY_HEADERS, 2);
+  await ensureSheet("Ticket_Day_Daily", TICKET_DAY_HEADERS, 2);
   const sheets = getSheetsClient();
   const storedDates = async (title) => {
     const res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: `${title}!A2:A`, valueRenderOption: "UNFORMATTED_VALUE" }));
     return new Set((res.data.values || []).map((row) => (typeof row[0] === "number" ? isoFromSerial(row[0]) : String(row[0] || "").trim())));
   };
-  const [haveUsage, haveCustomers] = await Promise.all([storedDates("Lot_Usage_Daily"), storedDates("Customer_Round_Daily")]);
-  const missing = targets.filter((date) => !haveUsage.has(date) || !haveCustomers.has(date));
-  if (missing.length === 0) return { usage: [], customers: [], skipped: [] };
-  const data = await getRoundDaysData({ from: missing[0], to: missing[missing.length - 1] });
+  const [haveUsage, haveCustomers, haveTickets] = await Promise.all([storedDates("Lot_Usage_Daily"), storedDates("Customer_Round_Daily"), storedDates("Ticket_Day_Daily")]);
   const recordedAt = formatBangkokDateTime(new Date());
+  const append = (range, values) => (values.length === 0 ? null : executeWithRetry(() => sheets.spreadsheets.values.append({ spreadsheetId: SHEET_ID, range, valueInputOption: "RAW", insertDataOption: "INSERT_ROWS", requestBody: { values } })));
+
+  const missing = targets.filter((date) => !haveUsage.has(date) || !haveCustomers.has(date) || !haveTickets.has(date));
+  if (missing.length === 0) return { usage: [], customers: [], tickets: [], skipped: [] };
+  const data = await getRoundDaysData({ from: missing[0], to: missing[missing.length - 1] });
   const usageRows = [];
   const customerRows = [];
   const usage = [];
   const customers = [];
+  // ตั๋วรายคนต่อลานต่อรอบ (ตารางจอง/จ่ายจริง และยอดตั๋วในแท็บลูกค้า)
+  const ticketDays = data.days.filter((day) => missing.includes(day.date) && !haveTickets.has(day.date));
+  const ticketRows = ticketDays.length > 0 ? await getTicketDayRows({ days: ticketDays, tickets: data.tickets }) : [];
+  await append("Ticket_Day_Daily!A:F", buildTicketArchiveRows(ticketRows, recordedAt));
   data.days.filter((day) => missing.includes(day.date)).forEach((day) => {
     if (!haveUsage.has(day.date)) {
       usageRows.push(...buildArchiveRows({ date: day.date, groups: day.groups, extras: day.extras, inspectedKeys: day.inspectedKeys, slotCountByLot: data.slotCountByLot, recordedAt }));
@@ -2309,10 +2331,32 @@ export async function archiveRoundResults(dates) {
       customers.push(day.date);
     }
   });
-  const append = (range, values) => (values.length === 0 ? null : executeWithRetry(() => sheets.spreadsheets.values.append({ spreadsheetId: SHEET_ID, range, valueInputOption: "RAW", insertDataOption: "INSERT_ROWS", requestBody: { values } })));
   await append("Lot_Usage_Daily!A:J", usageRows);
-  await append("Customer_Round_Daily!A:J", customerRows);
-  return { usage, customers, skipped: missing.filter((date) => !data.days.some((day) => day.date === date)) };
+  await append("Customer_Round_Daily!A:K", customerRows);
+  // แท็บที่สร้างไว้ก่อนมีคอลัมน์รายละเอียดยังไม่มีหัว K1
+  if (customerRows.length > 0) await executeWithRetry(() => sheets.spreadsheets.values.update({ spreadsheetId: SHEET_ID, range: "Customer_Round_Daily!K1", valueInputOption: "RAW", requestBody: { values: [["Slots"]] } }));
+  return { usage, customers, tickets: ticketDays.map((day) => day.date), skipped: missing.filter((date) => !data.days.some((day) => day.date === date)) };
+}
+
+// ตั๋วรายคนของแต่ละวันจากผลคำนวณรายรอบ (data = ผลของ getRoundDaysData จึงใช้กติกาเกลี่ยเดียวกับแท็บลูกค้า)
+export async function getTicketDayRows({ days, tickets }) {
+  const masterList = await getMasterList().catch(() => []);
+  const names = new Map(masterList.map((item) => [item.docId, item.name]));
+  return days.flatMap((day) => buildTicketDays({ date: day.date, customers: buildCustomerDays(day), tickets, names }));
+}
+
+// อ่านอย่างเดียว ไม่สร้างแท็บ
+export async function getTicketDayArchive({ from, to }) {
+  const sheets = getSheetsClient();
+  let res;
+  try {
+    res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Ticket_Day_Daily!A2:F", valueRenderOption: "UNFORMATTED_VALUE" }));
+  } catch (err) {
+    if (String(err?.message || "").includes("Unable to parse range")) return [];
+    throw err;
+  }
+  const values = (res.data.values || []).map((row) => [typeof row[0] === "number" ? isoFromSerial(row[0]) : row[0], ...row.slice(1)]);
+  return parseTicketArchiveRows(values).filter((row) => row.date >= from && row.date <= to);
 }
 
 // อ่านอย่างเดียว ไม่สร้างแท็บ (ก่อน cron รอบแรกยังไม่มีแท็บ = ไม่มีข้อมูล)
@@ -2320,7 +2364,7 @@ export async function getCustomerDayArchive({ from, to }) {
   const sheets = getSheetsClient();
   let res;
   try {
-    res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Customer_Round_Daily!A2:J", valueRenderOption: "UNFORMATTED_VALUE" }));
+    res = await executeWithRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: SHEET_ID, range: "Customer_Round_Daily!A2:K", valueRenderOption: "UNFORMATTED_VALUE" }));
   } catch (err) {
     if (String(err?.message || "").includes("Unable to parse range")) return [];
     throw err;
@@ -2340,7 +2384,7 @@ export async function getLotUsageArchive({ from, to }) {
 // ข้อมูลรายรอบของหลายวัน (เฉพาะวันที่ใช้กติกาใหม่) สำหรับหน้าติดตาม/การใช้ลาน — อ่านชีตครั้งเดียวแล้วคำนวณต่อเนื่องทีละวัน
 export async function getRoundDaysData({ from, to }) {
   const firstDate = from < ROUND_PAYMENT_START_DATE ? ROUND_PAYMENT_START_DATE : from;
-  if (firstDate > to) return { days: [], needs: [], skippedDays: [], ticketsFrom: "", slotCountByLot: {}, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: false };
+  if (firstDate > to) return { days: [], needs: [], skippedDays: [], tickets: [], ticketsFrom: "", slotCountByLot: {}, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: false };
   const [allBookings, slotsWithStatus, urgentLogs, adjustments, inspectionLogs, ticketInfo] = await Promise.all([
     getAllBookingRows(),
     getSlotsWithStatus(),
@@ -2350,13 +2394,9 @@ export async function getRoundDaysData({ from, to }) {
     getRoundTickets(),
   ]);
   const slotNumberByCode = new Map(slotsWithStatus.map((slot) => [slot.slotCode, slot.number]));
-  const slotCountByLot = {};
-  slotsWithStatus.forEach((slot) => {
-    if (!slot.lot || slot.isRoad || slot.status === "ปิด") return;
-    slotCountByLot[slot.lot] = (slotCountByLot[slot.lot] || 0) + 1;
-  });
+  const slotCountByLot = countSlotsByLot(slotsWithStatus);
   const nowMs = Date.now();
-  const common = { allBookings, adjustments, urgentLogs, slotNumberByCode, tickets: ticketInfo.tickets, inspectionLogs, nowMs };
+  const common ={ allBookings, adjustments, urgentLogs, slotNumberByCode, tickets: ticketInfo.tickets, inspectionLogs, nowMs };
   // MIS เก็บตั๋วใน tbt_DailyFee ย้อนหลังแค่ช่วงสั้น ๆ (ตรวจจริงเมื่อ 2026-12-09: ราว 5 วัน / 1,000 แถว)
   // วันที่ตั๋วไม่ครอบคลุมถึงต้นรอบแรก (ต้องมีตั๋วตั้งแต่ 03:00 ของวันก่อนหน้า) จะคำนวณสิทธิ์ไม่ได้ จึงข้ามและแจ้งให้ผู้ใช้ทราบ
   const earliestTicketMs = ticketInfo.tickets.reduce((min, ticket) => (ticket.ms < min ? ticket.ms : min), Infinity);
@@ -2374,7 +2414,7 @@ export async function getRoundDaysData({ from, to }) {
     days.push({ date, groups: day.groups, extras: day.extras, inspectedKeys });
   }
   const ticketsFrom = Number.isFinite(earliestTicketMs) ? new Date(earliestTicketMs).toISOString() : "";
-  return { days, needs, skippedDays, ticketsFrom, slotCountByLot, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: ticketInfo.stale };
+  return { days, needs, skippedDays, tickets: ticketInfo.tickets, ticketsFrom, slotCountByLot, startDate: ROUND_PAYMENT_START_DATE, ticketsStale: ticketInfo.stale };
 }
 
 export async function getDashboardData(dateStr) {

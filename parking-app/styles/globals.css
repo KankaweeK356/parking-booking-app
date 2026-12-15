@@ -645,6 +645,35 @@ input[type="password"] {
 .fu-row:hover { background: #f1f5f9; }
 .fu-bad { color: #b91c1c; font-weight: 700; }
 .fu-warn { color: #b45309; font-weight: 700; }
+.fu-sub { background: #f8fafc; }
+.fu-sub-title { margin: 18px 0 6px; font-size: 14px; }
+.fu-muted { color: var(--gray); }
+.fu-more { width: 100%; margin-bottom: 12px; }
+/* ตารางมีเส้นและสี (จอง / จ่ายจริง และรายลูกค้า) */
+.tr-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tr-table th, .tr-table td { border: 1px solid #cbd5e1; padding: 6px 5px; text-align: center; vertical-align: middle; }
+.tr-table th { background: #f1f5f9; color: var(--gray); font-size: 12px; }
+.tr-table td small { display: block; font-size: 11px; color: var(--gray); }
+.tr-table .tr-name { text-align: left; }
+.tr-rounds { white-space: nowrap; }
+.tr-rounds .tr-name { position: sticky; left: 0; background: #fff; }
+.tr-table tr.tr-total td { font-weight: 700; }
+.tr-table tr.tr-off td { color: var(--gray); }
+.tr-table .tr-accent, .tr-chips .tr-accent { background: #dbeafe; color: #1d4ed8; font-weight: 700; }
+.tr-table .tr-ok, .tr-chips .tr-ok { background: #dcfce7; color: #166534; font-weight: 700; }
+.tr-table .tr-no, .tr-chips .tr-no { background: #fee2e2; color: #b91c1c; font-weight: 700; }
+.tr-table .tr-over, .tr-chips .tr-over { background: #fef3c7; color: #92400e; font-weight: 700; }
+.tr-table .tr-walk, .tr-chips .tr-walk { background: #ede9fe; color: #5b21b6; font-weight: 700; }
+.tr-lead { margin: 0; font-size: 18px; font-weight: 700; color: var(--navy-dark); }
+.tr-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; font-size: 12px; }
+.tr-chips span { padding: 3px 8px; border-radius: 6px; }
+@media (max-width: 480px) {
+  .fu-table th { white-space: normal; vertical-align: bottom; }
+  .fu-table th, .fu-table td { padding-left: 3px; padding-right: 3px; }
+  .tr-table { font-size: 12px; }
+  .tr-table th, .tr-table td { padding: 5px 2px; }
+  .tr-table th { font-size: 11px; }
+}
 .fu-empty { padding: 14px 0; text-align: center; color: var(--gray); font-size: 13px; }
 .fu-back { margin-bottom: 8px; padding: 0; border: 0; background: transparent; color: var(--navy); font-size: 13px; font-weight: 700; cursor: pointer; }
 

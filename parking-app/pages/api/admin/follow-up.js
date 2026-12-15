@@ -1,5 +1,6 @@
 import { requireRole, ROLE } from "../../../lib/auth";
-import { getCustomerDayArchive, getCustomerSummaryData, getFieldInspectionLogs, getRoundDaysData } from "../../../lib/sheets";
+import { getCustomerDayArchive, getCustomerSummaryData, getFieldInspectionLogs, getRoundDaysData, getTicketDayArchive, getTicketDayRows } from "../../../lib/sheets";
+import { attachTickets } from "../../../lib/ticket-report";
 import { buildCustomerDays, buildInspectionCoverage, legacyCustomerDays, summarizeCustomers } from "../../../lib/customer-days";
 import { getCurrentOperationalDateIso, ROUND_PAYMENT_START_DATE } from "../../../lib/operational-day";
 import { buildStaffFollowUp, normalizeFollowUpRange } from "../../../lib/follow-up";
@@ -47,6 +48,10 @@ export default async function handler(req, res) {
     const archivedRows = archive.filter((row) => row.date >= ROUND_PAYMENT_START_DATE && !liveDates.has(row.date));
     const archivedDates = new Set(archivedRows.map((row) => row.date));
 
+    // ยอดตั๋วของแต่ละวัน (ตั๋วเกิน / คนไม่จอง) ให้ตรงกับแท็บการใช้ลาน
+    const [liveTickets, ticketArchive] = await Promise.all([getTicketDayRows(roundData), getTicketDayArchive({ from: range.from, to: range.to })]);
+    const tickets = attachTickets([...liveRows, ...archivedRows], [...liveTickets, ...ticketArchive.filter((row) => !liveDates.has(row.date))]);
+
     const staff = buildStaffFollowUp(inspectionLogs, { from: range.from, to: range.to });
     staff.coverage = buildInspectionCoverage(roundData.needs, inspectionLogs);
 
@@ -57,7 +62,8 @@ export default async function handler(req, res) {
       startDate: ROUND_PAYMENT_START_DATE,
       missingDays: roundData.skippedDays.filter((date) => !archivedDates.has(date)),
       ticketsStale: roundData.ticketsStale,
-      customers: summarizeCustomers([...oldRows, ...liveRows, ...archivedRows]),
+      customers: summarizeCustomers([...oldRows, ...tickets.rows]),
+      tickets: { total: tickets.tickets, unbooked: tickets.unbooked },
       staff,
     };
     cache.set(cacheKey, { payload, expiresAt: Date.now() + CACHE_MS });

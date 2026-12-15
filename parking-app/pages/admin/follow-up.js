@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CustomerPanel, StaffPanel, thaiDate, UsagePanel } from "../../components/FollowUpPanels";
+import { TicketReport } from "../../components/TicketReport";
 import { addDaysToIso, getCurrentOperationalDateIso } from "../../lib/operational-day";
 import { FOLLOW_UP_MAX_DAYS, FOLLOW_UP_MIN_DATE } from "../../lib/follow-up";
 
@@ -20,6 +21,7 @@ export default function FollowUpPage() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState("");
   const [openLot, setOpenLot] = useState(null);
+  const [showChecks, setShowChecks] = useState(false);
 
   useEffect(() => {
     fetch("/api/auth/me")
@@ -135,14 +137,20 @@ export default function FollowUpPage() {
         {tab === "usage" && usageError && <div className="alert alert-error">{usageError}</div>}
         {tab === "usage" && usageLoading && <div className="card"><p className="subtitle">กำลังโหลดข้อมูล...</p></div>}
         {tab === "usage" && !usageLoading && usage && (
-          <UsagePanel usage={usage} from={from} to={to} openLot={openLot} setOpenLot={setOpenLot} />
+          <>
+            {!openLot && usage.report && <TicketReport report={usage.report} from={from} to={to} />}
+            {!openLot && (
+              <button type="button" className="btn btn-secondary fu-more" aria-expanded={showChecks} onClick={() => setShowChecks(!showChecks)}>{showChecks ? "▾ ซ่อนผลตรวจรถ" : "▸ ดูผลตรวจรถ (จอดจริง)"}</button>
+            )}
+            {(showChecks || openLot) && <UsagePanel usage={usage} from={from} to={to} openLot={openLot} setOpenLot={setOpenLot} />}
+          </>
         )}
 
         {tab !== "usage" && error && <div className="alert alert-error">{error}</div>}
         {tab !== "usage" && loading && <div className="card"><p className="subtitle">กำลังโหลดข้อมูล...</p></div>}
 
         {!loading && data && tab === "customers" && (
-          <CustomerPanel customers={data.customers} from={data.range.from} to={data.range.to} startDate={data.startDate} missingDays={data.missingDays} openCustomer={openCustomer} setOpenCustomer={setOpenCustomer} />
+          <CustomerPanel customers={data.customers} tickets={data.tickets} from={data.range.from} to={data.range.to} startDate={data.startDate} missingDays={data.missingDays} openCustomer={openCustomer} setOpenCustomer={setOpenCustomer} />
         )}
 
         {!loading && data && tab === "staff" && (
