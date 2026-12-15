@@ -93,7 +93,7 @@ test("จ่าย 3 จอง 4 ตรวจเจอ 4 คัน ใช้เ�
   assert.equal(group(r, "A", "11:00").paid, 3);
 });
 
-test("ตรวจพบรถน้อยกว่าที่จ่าย: ตั๋วของรอบนั้นหมดไปกับรอบ ไม่ยกไปรอบหน้า", () => {
+test("ตรวจพบรถน้อยกว่าที่จ่าย: ตั๋วส่วนที่คนตรวจบันทึกว่าไม่ใช้ คืนเข้า pool ไปรอบหน้า", () => {
   const r = run({
     nowMs: bkk(10, 11, 5),
     bookings: [...A07(), ...A11()],
@@ -102,7 +102,8 @@ test("ตรวจพบรถน้อยกว่าที่จ่าย: ต
   });
   assert.equal(group(r, "A", "07:00").paid, 4);
   assert.equal(group(r, "A", "07:00").actualUsed, 2);
-  assert.equal(group(r, "A", "11:00").paid, 0);
+  assert.equal(group(r, "A", "07:00").usedFromTickets, 2);
+  assert.equal(group(r, "A", "11:00").paid, 2);
 });
 
 test("ซื้อล่วงหน้า 36 ใบ จอง 6 ช่องทุกรอบ → ทุกรอบจ่าย 6 (รอบที่ยังไม่ถึงคำนวณ ณ ตอนนี้)", () => {
@@ -204,6 +205,59 @@ test("ตั๋วที่มีจำนวนไม่ถูกต้อง (
 test("เซ็ตข้อมูลว่างไม่พัง", () => {
   const r = run({ nowMs: bkk(10, 7, 30) });
   assert.equal(r.groups.length, 0);
+});
+
+test("ตั๋วที่คนตรวจบันทึกว่าไม่ใช้ คืนให้รอบถัดไป", () => {
+  const b = [...bookings("A", "L5", 1, "07:00"), ...bookings("A", "L5", 1, "15:00")];
+  const withLog = run({
+    nowMs: bkk(10, 16, 0),
+    bookings: b,
+    tickets: [ticket("A", bkk(10, 6, 30), 1)],
+    inspectionLogs: [log("A", "L5", "07:00", 0, "2026-12-10T01:30:00.000Z")],
+  });
+  assert.equal(group(withLog, "A", "07:00").usedFromTickets, 0);
+  assert.equal(group(withLog, "A", "15:00").paid, 1);
+  assert.equal(group(withLog, "A", "15:00").usedFromTickets, 1);
+  assert.equal(withLog.carryOutByDoc.get("A"), 0);
+
+  const withoutLog = run({
+    nowMs: bkk(10, 16, 0),
+    bookings: b,
+    tickets: [ticket("A", bkk(10, 6, 30), 1)],
+  });
+  assert.equal(group(withoutLog, "A", "07:00").paid, 1);
+  assert.equal(group(withoutLog, "A", "07:00").usedFromTickets, 1);
+  assert.equal(group(withoutLog, "A", "15:00").paid, 0);
+});
+
+test("คนตรวจบันทึก 0 แล้วรถมาทีหลัง แก้เป็น 1 ตั๋วกลับมาที่รอบเดิม", () => {
+  const b = [...bookings("A", "L5", 1, "07:00"), ...bookings("A", "L5", 1, "15:00")];
+  const r = run({
+    nowMs: bkk(10, 16, 0),
+    bookings: b,
+    tickets: [ticket("A", bkk(10, 6, 30), 1)],
+    inspectionLogs: [
+      log("A", "L5", "07:00", 0, "2026-12-10T01:00:00.000Z"),
+      log("A", "L5", "07:00", 1, "2026-12-10T02:00:00.000Z"),
+    ],
+  });
+  assert.equal(group(r, "A", "07:00").usedFromTickets, 1);
+  assert.equal(group(r, "A", "15:00").paid, 0);
+});
+
+test("คนไม่จองที่คนตรวจกดพบรถ (มีเฉพาะ urgentExtras) หักตั๋วลงรอบ/ลานนั้น", () => {
+  const r = run({
+    nowMs: bkk(10, 9, 0),
+    bookings: [],
+    tickets: [ticket("U1", bkk(10, 8, 5), 1)],
+    urgentExtras: [urgent("U1", "L5", "07:00")],
+  });
+  const g = group(r, "U1", "07:00", "L5");
+  assert.ok(g);
+  assert.equal(g.contracted, 0);
+  assert.equal(g.extraSlots, 1);
+  assert.equal(g.coveredExtra, 1);
+  assert.equal(r.carryOutByDoc.get("U1"), 0);
 });
 
 console.log(`\n${passed} tests passed`);

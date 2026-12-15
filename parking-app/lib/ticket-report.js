@@ -7,7 +7,9 @@
 import { OPERATIONAL_TIME_BLOCKS } from "./operational-day.js";
 import { roundStartMs } from "./round-payment.js";
 import { displayLotName } from "./display.js";
+import { assignTickets, ticketPlace } from "./ticket-assign.js";
 
+export { ticketPlace };
 export const TICKET_DAY_HEADERS = ["Operational_Date", "DocId", "Customer", "Tickets", "Detail", "Recorded_At"];
 
 // จำนวนช่องตามรายงานเก่าของเจ้าของ (ใช้คิด % ในรายงานนี้เท่านั้น ไม่เกี่ยวกับผังช่องของหน้าจอง)
@@ -29,10 +31,9 @@ const sumOf = (list, pick) => list.reduce((total, item) => total + pick(item), 0
 const byRound = (a, b) => ROUNDS.indexOf(a.startTime) - ROUNDS.indexOf(b.startTime);
 const bangkokTime = (ms) => new Date(ms + 7 * HOUR_MS).toISOString().slice(11, 16);
 
-export function ticketPlace(ms, date) {
-  const offset = ms + HOUR_MS - roundStartMs(date, ROUNDS[0]);
-  if (!(offset >= 0 && offset < 24 * HOUR_MS)) return null;
-  return ROUNDS[Math.floor(offset / (4 * HOUR_MS))];
+function toMap(value) {
+  if (value instanceof Map) return value;
+  return new Map(Object.entries(value || {}));
 }
 
 function ticketsByDoc(tickets, date) {
@@ -41,41 +42,102 @@ function ticketsByDoc(tickets, date) {
     const startTime = ticket.docId ? ticketPlace(ticket.ms, date) : null;
     if (!startTime) return;
     if (!byDoc.has(ticket.docId)) byDoc.set(ticket.docId, []);
-    for (let i = 0; i < (Number(ticket.quantity) || 0); i += 1) byDoc.get(ticket.docId).push({ startTime, time: bangkokTime(ticket.ms) });
+    for (let i = 0; i < (Number(ticket.quantity) || 0); i += 1) {
+      byDoc.get(ticket.docId).push({ ms: ticket.ms, startTime, time: bangkokTime(ticket.ms) });
+    }
   });
   return byDoc;
 }
 
+function roundsFromSlots(slots = []) {
+  const byTime = new Map();
+  [...slots].sort(byRound).forEach((slot) => {
+    if (!byTime.has(slot.startTime)) byTime.set(slot.startTime, { startTime: slot.startTime, checked: false, lots: [] });
+    byTime.get(slot.startTime).lots.push({ lot: slot.lot, units: (slot.paid || 0) + (slot.late || 0) });
+  });
+  return Array.from(byTime.values());
+}
+
 /**
- * @param {Array} customers ผลจาก buildCustomerDays ของวันนั้น (มี slots: {startTime, lot, booked, paid, late})
- * @param {Array} tickets   ตั๋ว [{docId, ms, quantity}] ของวันใดก็ได้ ฟังก์ชันคัดเฉพาะของวันนั้นเอง
- * @param {Map}   names     เลขสัญญา → ชื่อ (ใช้กับคนที่ไม่มียอดจอง)
+ * @param {Array} customers    ผลจาก buildCustomerDays ของวันนั้น (มี slots และ rounds)
+ * @param {Array} tickets      ตั๋ว [{docId, ms, quantity}] ของวันใดก็ได้ ฟังก์ชันคัดเฉพาะของวันนั้นเอง
+ * @param {Map}   names        เลขสัญญา → ชื่อ (ใช้กับคนที่ไม่มียอดจอง)
+ * @param {Map|object} [carryInByDoc] สิทธิ์ตั๋วที่ยกมาจากวันก่อน (ก่อน 07:00 ของวันนั้น)
  */
-export function buildTicketDays({ date, customers = [], tickets = [], names = new Map() }) {
+export function buildTicketDays({ date, customers = [], tickets = [], names = new Map(), carryInByDoc }) {
   const byDoc = ticketsByDoc(tickets, date);
+  const carryIn = toMap(carryInByDoc);
+  const round0StartMs = roundStartMs(date, ROUNDS[0]);
+  const dayStartMs = round0StartMs - HOUR_MS;
   const docIdByName = new Map(Array.from(names, ([docId, name]) => [name, docId]));
   const booked = customers.map((customer) => {
     const docId = customer.docId || docIdByName.get(customer.customer) || "";
     const mine = byDoc.get(docId) || [];
     byDoc.delete(docId);
-    let used = 0;
+
+    const customerKey = customer.docId || customer.customer || docId;
+    const carry = carryInByDoc ? Math.max(0, Number(carryIn.get(customerKey) ?? carryIn.get(docId) ?? 0)) : 0;
+    const earlyToday = mine.filter((item) => item.ms < round0StartMs).length;
+    const priorCount = Math.max(0, carry - earlyToday);
+    const priorTickets = Array.from({ length: priorCount }, () => ({ ms: dayStartMs - 1 }));
+
+    const rounds = Array.isArray(customer.rounds) && customer.rounds.length > 0 ? customer.rounds : roundsFromSlots(customer.slots);
+    const assigned = assignTickets({ date, tickets: [...priorTickets, ...mine], rounds });
+
+    const priorCoveredKeys = new Set();
+    if (priorCount > 0) {
+      let left = priorCount;
+      [...rounds]
+        .filter((r) => ROUNDS.includes(r.startTime))
+        .sort(byRound)
+        .forEach((r) => {
+          (r.lots || []).forEach((lotEntry) => {
+            const units = Math.max(0, Number(lotEntry.units) || 0);
+            if (left > 0 && units > 0) {
+              priorCoveredKeys.add(`${r.startTime}::${lotEntry.lot || ""}`);
+              left -= Math.min(left, units);
+            }
+          });
+        });
+    }
+
+    const isUnbookedUrgent = customer.booked === 0 && (!customer.slots || customer.slots.length === 0);
     const slots = [...(customer.slots || [])].sort(byRound).map((slot) => {
-      const paid = Math.min(slot.paid + slot.late, mine.length - used);
-      used += paid;
-      return { startTime: slot.startTime, lot: slot.lot, booked: slot.booked, paid, extra: 0 };
+      const entry = {
+        startTime: slot.startTime,
+        lot: slot.lot,
+        booked: slot.booked,
+        paid: 0,
+        extra: 0,
+      };
+      if (priorCoveredKeys.has(`${slot.startTime}::${slot.lot}`)) entry.coveredByPrev = true;
+      return entry;
     });
-    const lastLot = slots.length > 0 ? slots[slots.length - 1].lot : "";
-    mine.slice(used).forEach(({ startTime }) => {
-      let slot = slots.find((item) => item.startTime === startTime);
+    const walkins = [];
+    assigned.forEach((item) => {
+      if (isUnbookedUrgent && item.kind === "leftover") {
+        walkins.push({ startTime: ticketPlace(item.ms, date), time: item.time });
+        return;
+      }
+      let slot = slots.find((entry) => entry.startTime === item.startTime && entry.lot === item.lot);
       if (!slot) {
-        slot = { startTime, lot: lastLot, booked: 0, paid: 0, extra: 0 };
+        slot = { startTime: item.startTime, lot: item.lot, booked: 0, paid: 0, extra: 0 };
         slots.push(slot);
       }
-      slot.extra += 1;
+      if (item.kind === "used") slot.paid += 1;
+      else slot.extra += 1;
     });
-    return { date, docId: customer.docId || "", customer: customer.customer || "", tickets: mine.length, slots: slots.sort(byRound), walkins: [] };
+
+    return { date, docId: customer.docId || "", customer: customer.customer || "", tickets: mine.length, slots: slots.sort(byRound), walkins };
   });
-  const walkins = Array.from(byDoc, ([docId, mine]) => ({ date, docId, customer: names.get(docId) || "", tickets: mine.length, slots: [], walkins: mine }));
+  const walkins = Array.from(byDoc, ([docId, mine]) => ({
+    date,
+    docId,
+    customer: names.get(docId) || "",
+    tickets: mine.length,
+    slots: [],
+    walkins: mine.map(({ startTime, time }) => ({ startTime, time })),
+  }));
   return [...booked, ...walkins];
 }
 
@@ -104,6 +166,7 @@ export function summarizeTicketReport(rows = [], { slotCountByLot = {}, dates = 
       const round = lot.rounds[ROUNDS.indexOf(slot.startTime)];
       const paid = slot.paid + slot.extra;
       [lot, round].forEach((target) => { target.booked += slot.booked; target.paid += paid; });
+      if (slot.coveredByPrev) round.prevCovered = true;
       excess += slot.extra;
       bookedPaid += paid;
     });
@@ -168,7 +231,7 @@ export function attachTickets(customerRows = [], ticketRows = []) {
       const match = byId.get(idOf(row));
       return match ? { ...row, tickets: match.tickets, excess: sumOf(match.slots, (slot) => slot.extra) } : row;
     }),
-    unbooked: { people: new Set(walkins.map(keyOf)).size, tickets: sumOf(walkins, (row) => row.tickets) },
+    unbooked: { people: new Set(walkins.map(keyOf)).size, tickets: sumOf(walkins, (row) => row.walkins.length) },
     tickets: sumOf(ticketRows, (row) => row.tickets),
   };
 }

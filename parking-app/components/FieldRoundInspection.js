@@ -5,6 +5,7 @@ import { bookingForBlock, getDashboardCellStatus } from "../lib/timeline-status"
 import { buildStatusFilterOptions } from "../lib/mobile-round-view";
 import {
   buildFieldRows,
+  buildUnbookedRows,
   canAddExtra,
   cancellableExtras,
   freeSlotsForLot,
@@ -43,7 +44,9 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
   const [editing, setEditing] = useState(null); // แถวที่เปิดป๊อปอัพ "ใช้จริงรอบนี้"
   const [draftUsed, setDraftUsed] = useState(0);
   const [picker, setPicker] = useState(null); // แถวที่กำลังเลือกช่องเพิ่ม
+  const [pickerLot, setPickerLot] = useState(selectedLot);
   const [pickedSlot, setPickedSlot] = useState("");
+  const [resolvedUnbooked, setResolvedUnbooked] = useState(() => new Set());
   const [cancelFor, setCancelFor] = useState(null); // ช่องเพิ่มที่กำลังยกเลิก
   const [cancelReason, setCancelReason] = useState("");
   const [cancelNote, setCancelNote] = useState("");
@@ -52,11 +55,19 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
   const [notice, setNotice] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
-  useEffect(() => { setStatusFilter("all"); setNotice(""); }, [selectedLot, startTime]);
+  useEffect(() => { setStatusFilter("all"); setNotice(""); setPickerLot(selectedLot); }, [selectedLot, startTime]);
 
   const rows = useMemo(
     () => buildFieldRows({ groups: roundPayment.groups, inspections: roundPayment.inspections, lot: selectedLot, startTime }),
     [roundPayment, selectedLot, startTime]
+  );
+  const unbookedRows = useMemo(
+    () => buildUnbookedRows(roundPayment.unbooked).filter((item) => !resolvedUnbooked.has(item.key)),
+    [roundPayment.unbooked, resolvedUnbooked]
+  );
+  const availableLots = useMemo(
+    () => Array.from(new Set((data.slots || []).map((slot) => slot.lot).filter(Boolean))),
+    [data.slots]
   );
   const { pending, done } = splitRowsForTab(rows, tab);
   const tabCounts = { 1: splitRowsForTab(rows, 1).pending.length, 2: splitRowsForTab(rows, 2).pending.length };
@@ -64,7 +75,8 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
   const slotsInLot = (data.slots || []).filter((slot) => slot.lot === selectedLot);
   const paidInLot = (data.bookings || []).filter((booking) => booking.lot === selectedLot);
   const unpaidInLot = (data.unpaidBookings || []).filter((booking) => booking.lot === selectedLot);
-  const freeSlots = picker ? freeSlotsForLot({ slots: data.slots || [], bookings: data.bookings || [], lot: selectedLot, startTime }) : [];
+  const activePickerLot = picker?.isUnbooked ? pickerLot : (picker?.lot || selectedLot);
+  const freeSlots = picker ? freeSlotsForLot({ slots: data.slots || [], bookings: data.bookings || [], lot: activePickerLot, startTime }) : [];
   const roundEndLabel = (() => {
     const [h] = startTime.split(":").map(Number);
     return `${String((h + 4) % 24).padStart(2, "0")}:00`;
@@ -101,15 +113,19 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
     setBusyKey("add");
     setError("");
     try {
-      // บันทึกผลตรวจเต็มจำนวนจองก่อน แล้วค่อยเพิ่มช่อง (นับผลตรวจเฉพาะถึงจำนวนที่จอง)
-      if (!(picker.inspectionCount > 0 && picker.actualUsed >= picker.contracted)) {
+      const targetLot = picker.isUnbooked ? pickerLot : picker.lot;
+      // บันทึกผลตรวจเต็มจำนวนจองก่อน แล้วค่อยเพิ่มช่อง (เฉพาะลูกค้าที่มีการจอง)
+      if (!picker.isUnbooked && !(picker.inspectionCount > 0 && picker.actualUsed >= picker.contracted)) {
         await postJson("/api/inspection", {
           operationalDate, docId: picker.docId, customer: picker.customer, lot: picker.lot, startTime: picker.startTime,
           contractedSlots: picker.contracted, actualUsedSlots: picker.contracted, paidSlots: picker.paid,
         });
       }
-      await postJson("/api/inspection-extra", { action: "add", customer: picker.customer, lot: picker.lot, slot: pickedSlot });
-      setNotice(`✓ เพิ่มช่องจอดให้ ${formatFieldCustomerName(picker.customer)} แล้ว`);
+      await postJson("/api/inspection-extra", { action: "add", customer: picker.customer || picker.docId, lot: targetLot, slot: pickedSlot });
+      if (picker.isUnbooked) {
+        setResolvedUnbooked((prev) => new Set(prev).add(picker.key));
+      }
+      setNotice(`✓ เพิ่มช่องจอดให้ ${formatFieldCustomerName(picker.customer || picker.docId)} แล้ว`);
       setPicker(null);
       setEditing(null);
       setPickedSlot("");
@@ -164,7 +180,10 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
     return (
       <div key={row.key} className={`fr-row${row.rowType === 2 ? " fr-row-attn" : ""}${isDone ? " is-done" : ""}`}>
         <div className="fr-row-main">
-          <strong>{formatFieldCustomerName(row.customer)}</strong>
+          <strong>
+            {formatFieldCustomerName(row.customer)}
+            {row.excessTag && <span className="fr-tag fr-tag-extra" style={{ marginLeft: 6 }}>{row.excessTag}</span>}
+          </strong>
           <small>
             จอง {row.contracted} · จ่าย {row.paid}
             {isDone ? ` · ใช้จริง ${row.actualUsed}${latestTime ? ` (${latestTime} น.)` : ""}` : ""}
@@ -219,12 +238,12 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
         ))}
       </div>
 
-      {rows.length === 0 ? (
+      {rows.length === 0 && unbookedRows.length === 0 ? (
         <p className="mf-empty">ลานนี้ไม่มีลูกค้าที่จองในรอบนี้</p>
       ) : (
         <div className="fr-list">
           {pending.map((row) => renderRow(row, false))}
-          {pending.length === 0 && <p className="mf-empty">ตรวจครั้งที่ {tab} ครบทุกคนแล้ว</p>}
+          {rows.length > 0 && pending.length === 0 && <p className="mf-empty">ตรวจครั้งที่ {tab} ครบทุกคนแล้ว</p>}
           {done.length > 0 && (
             <>
               <button type="button" className="fr-fold" onClick={() => setShowDone((value) => !value)}>
@@ -233,6 +252,36 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
               {showDone && done.map((row) => renderRow(row, true))}
             </>
           )}
+          {unbookedRows.map((item) => (
+            <div key={`unbooked::${item.key}`} className="fr-row fr-row-attn">
+              <div className="fr-row-main">
+                <strong>
+                  {formatFieldCustomerName(item.customer || item.docId)}
+                  <span className="fr-tag fr-tag-carry" style={{ marginLeft: 6 }}>{item.tag}</span>
+                </strong>
+                <small>
+                  ตั๋ว {item.tickets} ใบ{item.timesText ? ` · ${item.timesText}` : ""}
+                </small>
+              </div>
+              {!closed && (
+                <div className="fr-row-actions">
+                  <button
+                    type="button"
+                    className="fr-btn fr-btn-warn"
+                    disabled={Boolean(busyKey)}
+                    onClick={() => {
+                      setPicker({ ...item, isUnbooked: true });
+                      setPickerLot(selectedLot || availableLots[0] || "");
+                      setPickedSlot("");
+                      setError("");
+                    }}
+                  >
+                    พบรถ
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
@@ -326,10 +375,20 @@ export default function FieldRoundInspection({ data, selectedLot, user, onChange
         <div className="inspection-modal-backdrop" onClick={() => !busyKey && setPicker(null)}>
           <div className="inspection-modal" onClick={(event) => event.stopPropagation()}>
             <div className="inspection-modal-header">
-              <strong>เพิ่มช่องจอด · {formatFieldCustomerName(picker.customer)}</strong>
-              <span>เลือกช่องว่างในลานนี้</span>
+              <strong>{picker.isUnbooked ? "พบรถไม่ได้จอง" : "เพิ่มช่องจอด"} · {formatFieldCustomerName(picker.customer || picker.docId)}</strong>
+              <span>{picker.isUnbooked ? "เลือกลานและช่องว่าง" : "เลือกช่องว่างในลานนี้"}</span>
             </div>
             <div className="inspection-modal-body">
+              {picker.isUnbooked && availableLots.length > 0 && (
+                <select
+                  className="mf-select"
+                  style={{ marginBottom: 10 }}
+                  value={pickerLot}
+                  onChange={(event) => { setPickerLot(event.target.value); setPickedSlot(""); }}
+                >
+                  {availableLots.map((lot) => <option key={lot} value={lot}>{lot}</option>)}
+                </select>
+              )}
               {freeSlots.length === 0 ? (
                 <p className="inspection-limit-note">ลานเต็ม ติดต่อบริการลูกค้า</p>
               ) : (

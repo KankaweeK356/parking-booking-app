@@ -18,9 +18,13 @@ function timesText(times, multiDay) {
   return Array.from(counts, ([time, count]) => (count > 1 ? `${time} ×${count}` : time)).join(", ");
 }
 
-const bookedPaidCell = (booked, paid) => (
+const bookedPaidCell = (booked, paid, prevCovered = false) => (
   booked || paid
-    ? <td className={pctClass(booked > 0 ? Math.round((paid / booked) * 100) : 101)}>{booked} / {paid}</td>
+    ? (
+      <td className={pctClass(booked > 0 ? Math.round((paid / booked) * 100) : 101)}>
+        {booked} / {paid === 0 && prevCovered ? "ใช้ตั๋วเมื่อวาน" : paid}
+      </td>
+    )
     : <td className="fu-muted">–</td>
 );
 
@@ -94,7 +98,7 @@ export function TicketReport({ report, from, to }) {
                 {report.rounds.map((round, index) => (
                   <tr key={round.startTime}>
                     <td className="tr-name">{round.startTime}</td>
-                    {roundLots.map((lot) => <Fragment key={lot.lot}>{bookedPaidCell(lot.rounds[index].booked, lot.rounds[index].paid)}</Fragment>)}
+                    {roundLots.map((lot) => <Fragment key={lot.lot}>{bookedPaidCell(lot.rounds[index].booked, lot.rounds[index].paid, lot.rounds[index].prevCovered)}</Fragment>)}
                     <td className={round.unbooked > 0 ? "tr-walk" : "fu-muted"}>{round.unbooked || "–"}</td>
                     <td>{number(round.booked)}</td>
                     <td><strong>{number(round.tickets)}</strong></td>
@@ -132,7 +136,7 @@ export function TicketReport({ report, from, to }) {
               </table>
             </div>
           )}
-          <p className="fu-note">วันและรอบของตั๋วนับจากเวลาพิมพ์ โดยนับล่วงหน้า 1 ชั่วโมงก่อนรอบ (18:59 และ 19:01 = รอบ 19:00 · ตั๋ว 06:00–06:59 = รอบ 07:00 ของวันใหม่) · จ่ายจริงแบ่งตามกติกาเดียวกับแท็บลูกค้า ตั๋วเกินยอดจองนับในลานของคนนั้น</p>
+          <p className="fu-note">วันของตั๋วนับจากเวลาพิมพ์ 06:00–05:59 (ตั๋ว 06:00–06:59 = รอบ 07:00 ของวันใหม่) · ตั๋วของคนจองอยู่ในรอบที่จอง (รวมตั๋วเกินยอดจอง) ส่วนคนไม่จองนับรอบตามเวลาพิมพ์ล่วงหน้า 1 ชั่วโมงก่อนรอบ (18:59 และ 19:01 = รอบ 19:00) จนกว่าคนตรวจจะกดพบรถ</p>
         </>
       )}
     </div>

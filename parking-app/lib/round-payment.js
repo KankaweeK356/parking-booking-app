@@ -97,11 +97,16 @@ export function computeRoundPayments({
   const { latest, counts } = summarizeInspections(inspectionLogs, operationalDate);
 
   const urgentCount = new Map();
+  const urgentByKeyRound = new Map();
+  const urgentInfoByKey = new Map();
   urgentExtras.forEach((extra) => {
     const key = customerKey(extra);
     if (!key || !extra.startTime) return;
     const mapKey = `${key}::${extra.startTime}`;
     urgentCount.set(mapKey, (urgentCount.get(mapKey) || 0) + 1);
+    if (!urgentByKeyRound.has(mapKey)) urgentByKeyRound.set(mapKey, []);
+    urgentByKeyRound.get(mapKey).push(extra);
+    if (!urgentInfoByKey.has(key)) urgentInfoByKey.set(key, { docId: extra.docId || "", customer: extra.customer || "" });
   });
 
   const byDoc = new Map();
@@ -109,6 +114,9 @@ export function computeRoundPayments({
     const key = customerKey(booking);
     if (!byDoc.has(key)) byDoc.set(key, []);
     byDoc.get(key).push(booking);
+  });
+  urgentInfoByKey.forEach((_, key) => {
+    if (!byDoc.has(key)) byDoc.set(key, []);
   });
 
   const groups = [];
@@ -118,7 +126,7 @@ export function computeRoundPayments({
 
   byDoc.forEach((docBookings, key) => {
     const sorted = sortBookings ? sortBookings(docBookings, slotNumberByCode) : docBookings;
-    const first = sorted[0] || {};
+    const first = sorted[0] || urgentInfoByKey.get(key) || {};
     const byRound = rounds.map(() => []);
     const groupIndex = new Map();
     sorted.forEach((booking) => {
@@ -146,6 +154,7 @@ export function computeRoundPayments({
       const ended = nowMs >= round.endMs;
       let remaining = pool;
       let onSiteExtra = 0;
+      let released = 0;
       const roundGroups = [];
 
       byRound[k].forEach((group) => {
@@ -155,6 +164,8 @@ export function computeRoundPayments({
         const override = reached ? latest.get(`${key}::${group.lot}::${round.startTime}`) : null;
         const hasOverride = Boolean(override);
         const actualUsed = hasOverride ? Math.max(0, Math.min(n, Number(override.actualUsedSlots) || 0)) : paid;
+        const usedFromTickets = hasOverride ? Math.min(paid, actualUsed) : paid;
+        if (hasOverride) released += Math.max(0, paid - usedFromTickets);
         if (reached) onSiteExtra += Math.max(0, actualUsed - paid);
 
         group.bookings.forEach((booking, idx) => {
@@ -175,6 +186,7 @@ export function computeRoundPayments({
           contracted: n,
           paid,
           actualUsed,
+          usedFromTickets,
           hasOverride,
           checkedAt: override?.createdAt || "",
           inspectionCount: counts.get(`${key}::${group.lot}::${round.startTime}`) || 0,
@@ -183,17 +195,47 @@ export function computeRoundPayments({
         });
       });
 
+      if (roundGroups.length === 0 && reached) {
+        const roundUrgents = urgentByKeyRound.get(`${key}::${round.startTime}`) || [];
+        const urgentLots = Array.from(new Set(roundUrgents.map((item) => item.lot).filter(Boolean)));
+        urgentLots.forEach((lot) => {
+          roundGroups.push({
+            docId: first.docId || "",
+            customer: first.customer || "",
+            lot,
+            startTime: round.startTime,
+            roundIndex: k,
+            roundReached: reached,
+            roundEnded: ended,
+            isCurrentRound: reached && !ended,
+            contracted: 0,
+            paid: 0,
+            actualUsed: 0,
+            usedFromTickets: 0,
+            hasOverride: false,
+            checkedAt: "",
+            inspectionCount: 0,
+            bookingRows: [],
+            slots: [],
+            isUrgentOnly: true,
+          });
+        });
+      }
+
+      remaining += released;
       const extraSlots = reached ? urgentCount.get(`${key}::${round.startTime}`) || 0 : 0;
       const extraTotal = onSiteExtra + extraSlots;
       const duringEnd = Math.min(round.endMs, nowMs);
       const ticketsDuring = nowMs > round.startMs ? sumTickets(docTickets, round.startMs, duringEnd) : 0;
       const available = remaining + ticketsDuring;
+      const coveredExtra = Math.min(extraTotal, available);
       const deficit = Math.max(0, extraTotal - available);
       pool = Math.max(0, available - extraTotal);
 
       roundGroups.forEach((group) => {
         group.onSiteExtra = onSiteExtra;
         group.extraSlots = extraSlots;
+        group.coveredExtra = coveredExtra;
         group.ticketsDuringRound = ticketsDuring;
         group.deficit = group.roundEnded ? deficit : 0;
         group.carryFrom = previousDeficit && previousDeficit.deficit > 0 ? { startTime: previousDeficit.startTime, deficit: previousDeficit.deficit } : null;

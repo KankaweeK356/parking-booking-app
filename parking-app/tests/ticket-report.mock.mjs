@@ -39,7 +39,7 @@ test("จ่ายจริงต่อรอบ = สิทธิ์จาก�
   assert.deepEqual(row.walkins, []);
 });
 
-test("ตั๋วเกินยอดจองลงลานของคนนั้น ในรอบตามเวลาที่ตี", () => {
+test("ตั๋วเกินยอดจองลงเฉพาะรอบที่จอง (ตีหลังรอบจองสุดท้ายลงรอบจองสุดท้าย)", () => {
   const [row] = buildTicketDays({
     date: DATE,
     customers: [customer("1", [slot("15:00", A, 1, 1), slot("19:00", B, 1, 1)])],
@@ -47,9 +47,36 @@ test("ตั๋วเกินยอดจองลงลานของคน�
   });
   assert.deepEqual(row.slots, [
     { startTime: "15:00", lot: A, booked: 1, paid: 1, extra: 0 },
-    { startTime: "19:00", lot: B, booked: 1, paid: 1, extra: 1 },
-    { startTime: "23:00", lot: B, booked: 0, paid: 0, extra: 1 },
+    { startTime: "19:00", lot: B, booked: 1, paid: 1, extra: 2 },
   ]);
+});
+
+test("หลายลานในรอบเดียว ผลรวมตั๋วไม่เปลี่ยน", () => {
+  const [row] = buildTicketDays({
+    date: DATE,
+    customers: [customer("1", [slot("07:00", A, 2, 2), slot("07:00", B, 2, 1)])],
+    tickets: [ticket("1", "06:30", 4)],
+  });
+  const total = row.slots.reduce((sum, s) => sum + s.paid + s.extra, 0);
+  assert.equal(total, 4);
+  assert.equal(row.tickets, 4);
+});
+
+test("ตั๋วเมื่อวานคลุมรอบ 07 และตั๋ว 06:30 วันนี้ยังนับเป็นตั๋ววันนี้ในรอบถัดไป", () => {
+  const rows = buildTicketDays({
+    date: DATE,
+    customers: [customer("1", [slot("07:00", A, 1, 1), slot("15:00", A, 1, 1)])],
+    tickets: [ticket("1", "06:30", 1)],
+    carryInByDoc: new Map([["1", 2]]), // 1 ใบจากเมื่อวาน + 1 ใบ 06:30 วันนี้
+  });
+  const [row] = rows;
+  assert.deepEqual(row.slots, [
+    { startTime: "07:00", lot: A, booked: 1, paid: 0, extra: 0, coveredByPrev: true },
+    { startTime: "15:00", lot: A, booked: 1, paid: 1, extra: 0 },
+  ]);
+  assert.equal(row.tickets, 1);
+  const report = summarizeTicketReport(rows, { slotCountByLot, dates: [DATE] });
+  assert.equal(report.lots[0].rounds[0].prevCovered, true);
 });
 
 test("ตีตั๋วแต่ไม่มียอดจอง: แยกรายชื่อ พร้อมเวลาและรอบ", () => {
@@ -121,6 +148,37 @@ test("แถวเก็บในชีตอ่านกลับได้ค�
   const rows = sampleRows();
   assert.deepEqual(parseTicketArchiveRows(buildTicketArchiveRows(rows, "t")), rows);
   assert.equal(parseTicketArchiveRows([["bad"], [], [DATE, "1", "ก", 1, "ไม่ใช่ JSON"]]).length, 0);
+});
+
+test("คนไม่จองที่คนตรวจกดพบรถ ตั๋วลงลานและรอบที่กด", () => {
+  const withExtra = buildTicketDays({
+    date: DATE,
+    customers: [{ date: DATE, docId: "U1", customer: "นายยู", booked: 0, slots: [], rounds: [{ startTime: "07:00", checked: false, lots: [{ lot: A, units: 1 }] }] }],
+    tickets: [ticket("U1", "08:05", 1)],
+    names: new Map([["U1", "นายยู"]]),
+  });
+  assert.deepEqual(withExtra[0].slots, [{ startTime: "07:00", lot: A, booked: 0, paid: 1, extra: 0 }]);
+  assert.deepEqual(withExtra[0].walkins, []);
+
+  // ถ้ามีตั๋วเหลือจากช่อง Urgent → ที่เหลือเป็น walkins ตามเวลาตี
+  const withExtraAndLeftover = buildTicketDays({
+    date: DATE,
+    customers: [{ date: DATE, docId: "U1", customer: "นายยู", booked: 0, slots: [], rounds: [{ startTime: "07:00", checked: false, lots: [{ lot: A, units: 1 }] }] }],
+    tickets: [ticket("U1", "08:05", 1), ticket("U1", "13:00", 1)],
+    names: new Map([["U1", "นายยู"]]),
+  });
+  assert.deepEqual(withExtraAndLeftover[0].slots, [{ startTime: "07:00", lot: A, booked: 0, paid: 1, extra: 0 }]);
+  assert.deepEqual(withExtraAndLeftover[0].walkins, [{ startTime: "11:00", time: "13:00" }]);
+
+  // ไม่มี extra → เป็น walkins 1 รอบ 07
+  const withoutExtra = buildTicketDays({
+    date: DATE,
+    customers: [],
+    tickets: [ticket("U1", "08:05", 1)],
+    names: new Map([["U1", "นายยู"]]),
+  });
+  assert.deepEqual(withoutExtra[0].slots, []);
+  assert.deepEqual(withoutExtra[0].walkins, [{ startTime: "07:00", time: "08:05" }]);
 });
 
 console.log(`\n${passed} tests passed`);

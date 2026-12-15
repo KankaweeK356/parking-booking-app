@@ -41,11 +41,10 @@ export default async function handler(req, res) {
       getCustomerDayArchive({ from: range.from, to: range.to }),
     ]);
 
-    // แต่ละวันใช้กติกาที่มีผลในวันนั้น: ก่อนวันเริ่ม = ตัวเลขที่บันทึกไว้, หลังวันเริ่ม = คำนวณรายรอบ (หรือผลที่เก็บไว้ ถ้าตั๋ว MIS ไม่ครอบคลุมแล้ว)
-    const liveDates = new Set(roundData.days.map((day) => day.date));
-    const liveRows = roundData.days.flatMap((day) => buildCustomerDays(day));
-    const archivedRows = archive.filter((row) => row.date >= ROUND_PAYMENT_START_DATE && !liveDates.has(row.date));
+    // แต่ละวันใช้กติกาที่มีผลในวันนั้น: ก่อนวันเริ่ม = ตัวเลขที่บันทึกไว้, หลังวันเริ่ม = ใช้ข้อมูลที่เก็บถาวรก่อนข้อมูลสด (ตัวเลขย้อนหลังไม่ขยับ)
+    const archivedRows = archive.filter((row) => row.date >= ROUND_PAYMENT_START_DATE);
     const archivedDates = new Set(archivedRows.map((row) => row.date));
+    const liveRows = roundData.days.filter((day) => !archivedDates.has(day.date)).flatMap((day) => buildCustomerDays(day));
     const uncovered = roundData.skippedDays.filter((date) => !archivedDates.has(date));
 
     // วันที่ไม่มีทั้งตั๋วสดและผลที่เก็บไว้ ใช้ยอดที่บันทึกใน Customer_Summary ตาม logic เก่า (ต้องอ่านถึงวันถัดจากช่วงที่เลือก)
@@ -55,11 +54,12 @@ export default async function handler(req, res) {
     const oldRows = legacyCustomerDays((summary.dailyBreakdown || []).filter((row) => row.date < ROUND_PAYMENT_START_DATE && row.date <= range.to));
     const recorded = recordedCustomerDays(summary.dailyBreakdown || [], uncovered);
 
-    // ยอดตั๋วของแต่ละวัน (ตั๋วเกิน / คนไม่จอง) ให้ตรงกับแท็บการใช้ลาน
+    // ยอดตั๋วของแต่ละวัน (ตั๋วเกิน / คนไม่จอง) ให้ตรงกับแท็บการใช้ลาน โดยข้อมูลที่เก็บถาวรชนะข้อมูลสด
     const [liveTickets, ticketArchive] = await Promise.all([getTicketDayRows(roundData), getTicketDayArchive({ from: range.from, to: range.to })]);
+    const archivedTicketDates = new Set(ticketArchive.map((row) => row.date));
     const tickets = attachTickets(
-      [...liveRows, ...archivedRows, ...recorded.rows],
-      [...liveTickets, ...ticketArchive.filter((row) => !liveDates.has(row.date)), ...recorded.ticketRows],
+      [...archivedRows, ...liveRows, ...recorded.rows],
+      [...ticketArchive, ...liveTickets.filter((row) => !archivedTicketDates.has(row.date)), ...recorded.ticketRows],
     );
     const oldLogicDays = Array.from(new Set([...oldRows.map((row) => row.date), ...recorded.dates])).sort();
 

@@ -142,4 +142,18 @@ test("รายละเอียดลาน/รอบเก็บลงชี�
   assert.equal("slots" in parseCustomerArchiveRows([[...rows[0].slice(0, 10), "เสีย"]])[0], false);
 });
 
+test("rounds เรียงตามรอบ รวม usedFromTickets + late และบวก coveredExtra ที่เหลือเข้าลานสุดท้ายของรอบ", () => {
+  const [row] = buildCustomerDays({
+    date: "2026-12-11",
+    groups: [
+      group({ startTime: "15:00", lot: "A", contracted: 2, paid: 1, actualUsed: 2, usedFromTickets: 1, hasOverride: true, onSiteExtra: 1, ticketsDuringRound: 2, coveredExtra: 2 }),
+      group({ startTime: "07:00", lot: "A", contracted: 2, paid: 2, actualUsed: 1, usedFromTickets: 1, hasOverride: true, onSiteExtra: 0, ticketsDuringRound: 0, coveredExtra: 0 }),
+    ],
+  });
+  assert.deepEqual(row.rounds, [
+    { startTime: "07:00", checked: true, lots: [{ lot: "A", units: 1 }] },
+    { startTime: "15:00", checked: true, lots: [{ lot: "A", units: 3 }] },
+  ]);
+});
+
 console.log(`\n${passed} tests passed`);

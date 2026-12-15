@@ -8,14 +8,17 @@ export const CUSTOMER_DAY_HEADERS = ["Operational_Date", "DocId", "Customer", "B
 
 const keyOf = (item) => item.docId || item.customer || item.customerName;
 
+const ROUNDS = OPERATIONAL_TIME_BLOCKS.map((block) => block.startTime);
+
 export function buildCustomerDays({ date, groups = [] }) {
   const byCustomer = new Map();
   const lateLeft = new Map(); // ยอดจ่ายช้าของ ลูกค้า+รอบ ที่ยังไม่ได้แบ่งลงลาน
+  const roundMeta = new Map(); // key::startTime -> { startTime, checked, coveredExtra, hasCoveredExtra, lateAssigned, lots }
   groups.forEach((group) => {
     const key = keyOf(group);
     if (!key) return;
     if (!byCustomer.has(key)) {
-      byCustomer.set(key, { date, docId: group.docId || "", customer: group.customer || "", booked: 0, paid: 0, late: 0, tickets: 0, carsSeen: false, slots: [] });
+      byCustomer.set(key, { date, docId: group.docId || "", customer: group.customer || "", booked: 0, paid: 0, late: 0, tickets: 0, carsSeen: false, slots: [], _rounds: new Map() });
     }
     const row = byCustomer.get(key);
     row.booked += group.contracted || 0;
@@ -32,13 +35,48 @@ export function buildCustomerDays({ date, groups = [] }) {
     }
     const late = Math.min(lateLeft.get(roundKey), Math.max(0, (group.actualUsed || 0) - (group.paid || 0)));
     lateLeft.set(roundKey, lateLeft.get(roundKey) - late);
-    row.slots.push({ startTime: group.startTime, lot: group.lot, booked: group.contracted || 0, paid: group.paid || 0, late });
+    if ((group.contracted || 0) > 0) {
+      row.slots.push({ startTime: group.startTime, lot: group.lot, booked: group.contracted || 0, paid: group.paid || 0, late });
+    }
+
+    if (!roundMeta.has(roundKey)) {
+      const meta = {
+        startTime: group.startTime,
+        checked: true,
+        hasCoveredExtra: group.coveredExtra !== undefined,
+        coveredExtra: Number(group.coveredExtra) || 0,
+        lateAssigned: 0,
+        lots: [],
+      };
+      roundMeta.set(roundKey, meta);
+      row._rounds.set(group.startTime, meta);
+    }
+    const meta = roundMeta.get(roundKey);
+    meta.checked = meta.checked && Boolean(group.hasOverride);
+    if (group.coveredExtra !== undefined) {
+      meta.hasCoveredExtra = true;
+      meta.coveredExtra = Number(group.coveredExtra) || 0;
+    }
+    meta.lateAssigned += late;
+    const usedFromTickets = group.usedFromTickets !== undefined ? Number(group.usedFromTickets) || 0 : group.paid || 0;
+    meta.lots.push({ lot: group.lot, units: usedFromTickets + late });
   });
-  return Array.from(byCustomer.values()).map(({ tickets, ...row }) => ({
-    ...row,
-    short: Math.max(0, row.booked - row.paid - row.late),
-    noTicket: row.booked > 0 && row.paid === 0 && tickets === 0,
-  }));
+  return Array.from(byCustomer.values()).map(({ tickets, _rounds, ...row }) => {
+    const rounds = Array.from(_rounds.values())
+      .sort((a, b) => ROUNDS.indexOf(a.startTime) - ROUNDS.indexOf(b.startTime))
+      .map((meta) => {
+        const lots = meta.lots.map((entry) => ({ ...entry }));
+        const extraLeft = meta.hasCoveredExtra ? Math.max(0, meta.coveredExtra - meta.lateAssigned) : 0;
+        if (extraLeft > 0 && lots.length > 0) lots[lots.length - 1].units += extraLeft;
+        return { startTime: meta.startTime, checked: meta.checked, lots };
+      });
+    return {
+      ...row,
+      rounds,
+      short: Math.max(0, row.booked - row.paid - row.late),
+      noTicket: row.booked > 0 && row.paid === 0 && tickets === 0,
+    };
+  });
 }
 
 // วันก่อนเริ่มกติกาใหม่: ใช้ตัวเลขที่บันทึกไว้ใน Customer_Summary (กติกาที่ใช้จริงในวันนั้น)
@@ -88,7 +126,7 @@ export function summarizeCustomers(dayRows = []) {
   const byCustomer = new Map();
   dayRows.forEach((row) => {
     const key = keyOf(row);
-    if (!key) return;
+    if (!key || !(row.booked > 0)) return;
     if (!byCustomer.has(key)) {
       byCustomer.set(key, { docId: row.docId || "", customerName: row.customer || "", days: [], booked: 0, paid: 0, late: 0, short: 0, noTicketDays: [], shortDays: [], fullDays: 0, tickets: null, excess: 0, ticketBooked: 0 });
     }
@@ -140,7 +178,7 @@ export function summarizeCustomers(dayRows = []) {
 
 // ชุดที่ต้องตรวจ = ลูกค้า + ลาน + รอบ ที่มีการจอง
 export function inspectionNeedKeys(groups = []) {
-  return Array.from(new Set(groups.map((group) => `${keyOf(group)}::${group.lot}::${group.startTime}`)));
+  return Array.from(new Set(groups.filter((group) => (group.contracted || 0) > 0).map((group) => `${keyOf(group)}::${group.lot}::${group.startTime}`)));
 }
 
 /**
@@ -184,7 +222,9 @@ function unpackSlots(value) {
 }
 
 export function buildCustomerArchiveRows(dayRows = [], recordedAt = "") {
-  return dayRows.map((row) => [row.date, row.docId, row.customer, row.booked, row.paid, row.late, row.short, row.noTicket ? "Y" : "N", row.carsSeen ? "Y" : "N", recordedAt, packSlots(row.slots)]);
+  return dayRows
+    .filter((row) => (row.booked || 0) > 0)
+    .map((row) => [row.date, row.docId, row.customer, row.booked, row.paid, row.late, row.short, row.noTicket ? "Y" : "N", row.carsSeen ? "Y" : "N", recordedAt, packSlots(row.slots)]);
 }
 
 export function parseCustomerArchiveRows(values = []) {
